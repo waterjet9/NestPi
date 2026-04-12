@@ -1,0 +1,17 @@
+{
+  "tempUnit": "F",
+  "accentColor": "",
+  "cardBackground": "",
+  "cardOpacity": 0.92,
+  "textColor": "",
+  "backgroundImage": "",
+  "fontSize": 14,
+  "borderRadius": 18,
+  "weatherLat": 0.0,
+  "weatherLon": 0.0,
+  "newsCount": 3,
+  "navidromeUrl": "http://YOUR_NAVIDROME_IP:4533",
+  "navidromeUser": "your_username",
+  "navidromePass": "your_password",
+  "ollamaUrl": "http://localhost:11434"
+}

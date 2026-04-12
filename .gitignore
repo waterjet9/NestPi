@@ -1,0 +1,21 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+
+# Personal data — copy settings.example.json → settings.json and fill in your values
+data/settings.json
+data/tasks.json
+data/streak.json
+data/devices.json
+data/epic_claimed.json
+
+# OS
+.DS_Store
+Thumbs.db

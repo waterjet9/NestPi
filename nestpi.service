@@ -1,0 +1,16 @@
+[Unit]
+Description=NestPi Dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_USERNAME
+WorkingDirectory=/path/to/nestpi
+ExecStart=/path/to/nestpi/venv/bin/python /path/to/nestpi/app.py
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

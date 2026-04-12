@@ -1,0 +1,56 @@
+NestPi — Quick Reference Commands
+===================================
+
+DASHBOARD URL
+  http://localhost:5000
+  http://<YOUR_PI_IP>:5000    (from other devices on your network)
+
+START / STOP / RESTART
+  sudo systemctl start nestpi       Start the dashboard
+  sudo systemctl stop nestpi        Stop the dashboard
+  sudo systemctl restart nestpi     Restart after code changes
+
+CHECK STATUS
+  sudo systemctl status nestpi      See if it's running
+  sudo journalctl -u nestpi -f      Watch live logs (Ctrl+C to exit)
+
+AUTO-START ON BOOT
+  sudo systemctl enable nestpi      Turn on auto-start
+  sudo systemctl disable nestpi     Turn off auto-start
+
+EDIT CODE
+  Files are in: <YOUR_INSTALL_PATH>/nestpi/
+    app.py                     Python backend
+    static/style.css           Styling
+    static/app.js              Frontend logic
+    templates/index.html       HTML page
+    data/layout.json           Widget layout
+    data/settings.json         Your settings (copy from settings.example.json)
+
+  After editing, restart to apply:
+    sudo systemctl restart nestpi
+
+SENSOR API
+  Your microcontroller: http://<SENSOR_IP>/api/data
+  NestPi sensor endpoint: http://localhost:5000/api/sensors
+
+KIOSK MODE (auto fullscreen on the Pi touchscreen)
+  Launch the dashboard fullscreen:
+    chromium-browser --kiosk --noerrdialogs --disable-infobars --incognito http://localhost:5000
+
+  To auto-launch kiosk on boot, add to your autostart:
+    nano ~/.config/labwc/autostart
+  Add this line:
+    @chromium-browser --kiosk --noerrdialogs --disable-infobars --incognito http://localhost:5000
+
+  Or if using lxsession:
+    nano ~/.config/lxsession/LXDE-pi/autostart
+  Add this line:
+    @chromium-browser --kiosk --noerrdialogs --disable-infobars --incognito http://localhost:5000
+
+WEATHER
+  Set your location in the dashboard Settings panel (gear icon),
+  or edit data/settings.json directly:
+    "weatherLat": <your latitude>,
+    "weatherLon": <your longitude>
+  Then: sudo systemctl restart nestpi
