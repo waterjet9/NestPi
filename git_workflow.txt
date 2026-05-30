@@ -1,0 +1,23 @@
+NestPi — Git Upload Workflow
+=============================
+
+After making changes, run these from the project directory:
+
+  git add .
+  git commit -m "describe what you changed"
+  git push
+
+That's it. Changes go live on GitHub immediately after push.
+
+
+USEFUL COMMANDS
+  git status          See what files changed
+  git diff            See exactly what changed line by line
+  git log --oneline   See your commit history
+
+
+NOTES
+  - data/settings.json, tasks.json, streak.json, devices.json are in
+    .gitignore — they never get uploaded (your personal data stays local)
+  - No force push needed for normal updates, only use --force if rewriting history
+  - Your remote is: https://github.com/waterjet9/NestPi

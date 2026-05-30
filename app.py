@@ -1,0 +1,1262 @@
+"""
+NestPi — Smart Home Dashboard
+Flask backend serving real data: weather from Open-Meteo, news from RSS feeds,
+persistent tasks/devices/layout via JSON files.
+"""
+
+import json
+import math
+import random
+import time
+import socket
+import hashlib
+import secrets
+import threading
+from pathlib import Path
+from datetime import datetime
+from struct import pack, unpack
+
+import requests
+import feedparser
+from flask import Flask, render_template, jsonify, request, Response, stream_with_context
+from werkzeug.utils import secure_filename
+
+# ── Kasa Local Protocol (TP-Link XOR TCP, port 9999) ──
+
+def _kasa_xor(data, key=171):
+    result = bytearray()
+    for byte in data:
+        key = key ^ byte
+        result.append(key)
+    return bytes(result)
+
+def kasa_send(ip, command, port=9999, timeout=5, retries=3):
+    """Send an XOR-encrypted JSON command to a Kasa device and return the response.
+    Retries up to `retries` times with short backoff (0.5s, 1s) for dropped connections."""
+    payload = json.dumps(command).encode("utf-8")
+    encrypted = pack(">I", len(payload)) + _kasa_xor(payload)
+    last_exc = None
+    delays = [0.5, 1.0]
+    for attempt in range(retries):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                sock.connect((ip, port))
+                sock.sendall(encrypted)
+                raw = b""
+                while True:
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    raw += chunk
+            length = unpack(">I", raw[:4])[0]
+            return json.loads(_kasa_xor(raw[4:4+length], key=171))
+        except Exception as e:
+            last_exc = e
+            if attempt < len(delays):
+                time.sleep(delays[attempt])
+    raise last_exc
+
+def kasa_set_state(ip, **kwargs):
+    """Set light state on a Kasa bulb/strip. kwargs: on_off, brightness, hue, saturation, color_temp."""
+    state = {k: v for k, v in kwargs.items() if v is not None}
+    return kasa_send(ip, {
+        "smartlife.iot.smartbulb.lightingservice": {
+            "transition_light_state": state
+        }
+    })
+
+def _kasa_fire(ip, state, name):
+    """Send a Kasa command in a background thread (non-blocking)."""
+    try:
+        kasa_set_state(ip, **state)
+    except Exception as e:
+        print(f"[Kasa] {name}: {e}")
+
+def _url_fire(url, name):
+    """Send an HTTP device command in a background thread (non-blocking)."""
+    try:
+        requests.get(url, timeout=3)
+    except Exception as e:
+        print(f"[Device] URL failed for {name}: {e}")
+
+
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB upload limit
+
+# Module-level lock protecting all JSON file writes
+_file_lock = threading.Lock()
+
+# ── Paths ──
+DATA_DIR = Path(__file__).parent / "data"
+LAYOUT_FILE   = DATA_DIR / "layout.json"
+TASKS_FILE    = DATA_DIR / "tasks.json"
+DEVICES_FILE  = DATA_DIR / "devices.json"
+SETTINGS_FILE = DATA_DIR / "settings.json"
+STREAK_FILE   = DATA_DIR / "streak.json"
+
+STATIC_DIR      = Path(__file__).parent / "static"
+BACKGROUNDS_DIR = STATIC_DIR / "backgrounds"
+BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
+
+# ── Settings defaults ──
+DEFAULT_SETTINGS = {
+    "tempUnit":        "F",
+    # Colors are intentionally empty — themes control them unless user explicitly overrides
+    "accentColor":     "",
+    "cardBackground":  "",
+    "cardOpacity":     0.92,
+    "textColor":       "",
+    "backgroundImage": "",
+    "fontSize":        14,
+    "borderRadius":    18,
+    "weatherLat":      0.0,
+    "weatherLon":      0.0,
+    "newsCount":            3,
+    "navidromeUrl":         "",
+    "navidromeUser":        "",
+    "navidromePass":        "",
+    "ollamaUrl":            "http://localhost:11434",
+}
+
+_settings_cache: dict = {}
+
+def get_settings():
+    """Return settings merged with defaults. Loaded from disk once; kept in memory after that."""
+    global _settings_cache
+    if not _settings_cache:
+        saved = read_json(SETTINGS_FILE, {})
+        _settings_cache = {**DEFAULT_SETTINGS, **saved}
+    return dict(_settings_cache)
+
+
+# ═══════════════════════════════════════════
+#  JSON File Helpers
+# ═══════════════════════════════════════════
+
+def read_json(filepath, default=None):
+    """Read a JSON file. Return default if missing or corrupt."""
+    try:
+        with open(filepath, "r") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default if default is not None else []
+
+
+def write_json(filepath, data):
+    """Write data to a JSON file (thread-safe)."""
+    with _file_lock:
+        with open(filepath, "w") as f:
+            json.dump(data, f, indent=2)
+
+
+# ═══════════════════════════════════════════
+#  Weather Cache (Open-Meteo, free, no key)
+# ═══════════════════════════════════════════
+
+weather_cache = {"data": None, "fetched_at": 0}
+WEATHER_TTL = 600  # refresh every 10 minutes
+
+# NWS gridpoint/station lookup is stable per lat/lon, so cache it across fetches.
+_nws_lookup_cache = {}  # {(lat_rounded, lon_rounded): {"stations": [...], "forecastHourly": url}}
+
+NWS_HEADERS = {
+    "User-Agent": "NestPi/1.0 (raspberry-pi-dashboard)",
+    "Accept": "application/geo+json",
+}
+
+def _is_us_location(lat, lon):
+    """Rough bounding box for the contiguous US + AK/HI — NWS only covers these."""
+    if 24.0 <= lat <= 49.5 and -125.0 <= lon <= -66.5:  # CONUS
+        return True
+    if 51.0 <= lat <= 72.0 and (-170.0 <= lon <= -130.0):  # Alaska
+        return True
+    if 18.0 <= lat <= 23.0 and -161.0 <= lon <= -154.0:  # Hawaii
+        return True
+    return False
+
+
+def _nws_resolve(lat, lon):
+    """Resolve lat/lon to a list of observation stations via NWS /points endpoint.
+    Cached since gridpoints are stable."""
+    key = (round(lat, 3), round(lon, 3))
+    if key in _nws_lookup_cache:
+        return _nws_lookup_cache[key]
+    try:
+        r = requests.get(
+            f"https://api.weather.gov/points/{lat:.4f},{lon:.4f}",
+            headers=NWS_HEADERS, timeout=8,
+        )
+        r.raise_for_status()
+        props = r.json().get("properties", {})
+        stations_url = props.get("observationStations")
+        if not stations_url:
+            return None
+        s = requests.get(stations_url, headers=NWS_HEADERS, timeout=8)
+        s.raise_for_status()
+        stations = [
+            feat["properties"]["stationIdentifier"]
+            for feat in s.json().get("features", [])[:5]
+            if feat.get("properties", {}).get("stationIdentifier")
+        ]
+        if not stations:
+            return None
+        info = {"stations": stations}
+        _nws_lookup_cache[key] = info
+        return info
+    except Exception as e:
+        print(f"[Weather/NWS] resolve failed: {e}")
+        return None
+
+
+def _nws_fetch_current(lat, lon):
+    """Return (tempC, humidity, wind_kmh, pressurePa, shortDesc) from nearest station.
+    Returns None if NWS is unavailable or stations have no recent data."""
+    info = _nws_resolve(lat, lon)
+    if not info:
+        return None
+    # Walk through nearest stations until one has a fresh observation.
+    for station_id in info["stations"]:
+        try:
+            r = requests.get(
+                f"https://api.weather.gov/stations/{station_id}/observations/latest",
+                headers=NWS_HEADERS, timeout=8,
+            )
+            if r.status_code != 200:
+                continue
+            props = r.json().get("properties", {})
+            temp = props.get("temperature", {}).get("value")
+            if temp is None:
+                continue
+            hum  = props.get("relativeHumidity", {}).get("value")
+            wind = props.get("windSpeed", {}).get("value")  # km/h per NWS spec
+            pres = props.get("barometricPressure", {}).get("value")  # Pa
+            desc = props.get("textDescription") or ""
+            return {
+                "tempC": temp,
+                "humidity": hum,
+                "windKmh": wind,
+                "pressurePa": pres,
+                "description": desc,
+            }
+        except Exception:
+            continue
+    return None
+
+
+def _nws_description_to_icon(desc):
+    """Map NWS textDescription (free-form) to our glyph + cleaned description."""
+    d = (desc or "").lower()
+    if not d:
+        return ("Clear", decode_weather(0)[1])
+    if "thunder" in d or "tstm" in d:
+        return (desc, decode_weather(95)[1])
+    if "snow" in d or "flurr" in d or "blizzard" in d:
+        return (desc, decode_weather(73)[1])
+    if "rain" in d or "shower" in d or "drizzle" in d:
+        return (desc, decode_weather(63)[1])
+    if "fog" in d or "mist" in d or "haze" in d:
+        return (desc, decode_weather(45)[1])
+    if "overcast" in d:
+        return (desc, decode_weather(3)[1])
+    if "mostly cloudy" in d or "partly cloudy" in d or "partly sunny" in d or "mostly sunny" in d:
+        return (desc, decode_weather(2)[1])
+    if "cloud" in d:
+        return (desc, decode_weather(3)[1])
+    if "clear" in d or "fair" in d or "sunny" in d:
+        return (desc, decode_weather(0)[1])
+    return (desc, decode_weather(0)[1])
+
+
+def _fetch_sunset_openmeteo(lat, lon):
+    """NWS doesn't give sunset directly; grab it from Open-Meteo's daily endpoint."""
+    try:
+        r = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={"latitude": lat, "longitude": lon, "daily": "sunset", "timezone": "auto"},
+            timeout=6,
+        )
+        r.raise_for_status()
+        daily = r.json().get("daily", {})
+        if daily.get("sunset"):
+            try:
+                return datetime.fromisoformat(daily["sunset"][0]).strftime("%-I:%M %p")
+            except ValueError:
+                return daily["sunset"][0]
+    except Exception:
+        pass
+    return ""
+
+
+def fetch_weather():
+    """Fetch current weather. For US locations, prefer NWS (actual observations);
+    fall back to Open-Meteo (model interpolation) elsewhere or when NWS is down."""
+    try:
+        s = get_settings()
+        lat  = s.get("weatherLat", 0.0)
+        lon  = s.get("weatherLon", 0.0)
+        is_fahrenheit = s.get("tempUnit", "F") == "F"
+        unit = "fahrenheit" if is_fahrenheit else "celsius"
+        spd  = "mph" if is_fahrenheit else "kmh"
+
+        # ── Try NWS first for US locations (actual station observations) ──
+        if _is_us_location(lat, lon):
+            obs = _nws_fetch_current(lat, lon)
+            if obs is not None:
+                tempC = obs["tempC"]
+                temp = tempC * 9 / 5 + 32 if is_fahrenheit else tempC
+                wind_kmh = obs["windKmh"] or 0
+                wind = wind_kmh * 0.621371 if is_fahrenheit else wind_kmh
+                pressure_hpa = (obs["pressurePa"] / 100.0) if obs["pressurePa"] else 0
+                desc, icon = _nws_description_to_icon(obs["description"])
+                weather_cache["data"] = {
+                    "temp": round(temp),
+                    "humidity": round(obs["humidity"]) if obs["humidity"] is not None else "--",
+                    "wind": round(wind),
+                    "pressure": round(pressure_hpa),
+                    "description": desc,
+                    "icon": icon,
+                    "sunset": _fetch_sunset_openmeteo(lat, lon),
+                    "unit": unit,
+                    "speedUnit": spd,
+                    "source": "NWS",
+                }
+                weather_cache["fetched_at"] = time.time()
+                return
+
+        # ── Fallback: Open-Meteo ──
+        url = (
+            f"https://api.open-meteo.com/v1/forecast?"
+            f"latitude={lat}&longitude={lon}"
+            f"&current=temperature_2m,relative_humidity_2m,"
+            f"wind_speed_10m,weather_code,surface_pressure"
+            f"&temperature_unit={unit}"
+            f"&wind_speed_unit={spd}"
+            f"&daily=sunset&timezone=auto"
+        )
+        resp = requests.get(url, timeout=10)
+        resp.raise_for_status()
+        raw = resp.json()
+        current = raw.get("current", {})
+
+        # Map WMO weather codes to descriptions and icons
+        code = current.get("weather_code", 0)
+        desc, icon = decode_weather(code)
+
+        sunset = ""
+        daily = raw.get("daily", {})
+        if daily.get("sunset"):
+            sunset_str = daily["sunset"][0]  # e.g. "2024-01-15T19:12"
+            try:
+                sunset_dt = datetime.fromisoformat(sunset_str)
+                sunset = sunset_dt.strftime("%-I:%M %p")
+            except ValueError:
+                sunset = sunset_str
+
+        weather_cache["data"] = {
+            "temp": round(current.get("temperature_2m", 0)),
+            "humidity": round(current.get("relative_humidity_2m", 0)),
+            "wind": round(current.get("wind_speed_10m", 0)),
+            "pressure": round(current.get("surface_pressure", 0)),
+            "description": desc,
+            "icon": icon,
+            "sunset": sunset,
+            "unit": unit,
+            "speedUnit": spd,
+            "source": "Open-Meteo",
+        }
+        weather_cache["fetched_at"] = time.time()
+    except Exception as e:
+        print(f"[Weather] Fetch failed: {e}")
+        if weather_cache["data"] is None:
+            weather_cache["data"] = {
+                "temp": "--", "humidity": "--", "wind": "--",
+                "pressure": "--", "description": "Unavailable",
+                "icon": "?", "sunset": "--"
+            }
+
+
+def decode_weather(code):
+    """Convert WMO weather code to description + glyph.
+    We deliberately use *text-style* Unicode glyphs (no VS16 ️ selector) so they
+    render as crisp monochrome symbols on devices without a color emoji font
+    installed (e.g. stock Raspberry Pi OS)."""
+    mapping = {
+        0:  ("Clear sky",      "\u2600"),    # ☀
+        1:  ("Mainly clear",   "\u2600"),    # ☀
+        2:  ("Partly cloudy",  "\u26C5"),    # ⛅
+        3:  ("Overcast",       "\u2601"),    # ☁
+        45: ("Foggy",          "\u2591"),    # ░ (light shade, reads as mist)
+        48: ("Rime fog",       "\u2591"),    # ░
+        51: ("Light drizzle",  "\u2602"),    # ☂
+        53: ("Drizzle",        "\u2602"),    # ☂
+        55: ("Dense drizzle",  "\u2602"),    # ☂
+        61: ("Light rain",     "\u2602"),    # ☂
+        63: ("Rain",           "\u2614"),    # ☔
+        65: ("Heavy rain",     "\u2614"),    # ☔
+        71: ("Light snow",     "\u2744"),    # ❄
+        73: ("Snow",           "\u2744"),    # ❄
+        75: ("Heavy snow",     "\u2744"),    # ❄
+        80: ("Rain showers",   "\u2614"),    # ☔
+        81: ("Moderate showers","\u2614"),   # ☔
+        82: ("Violent showers","\u26A1"),    # ⚡
+        95: ("Thunderstorm",   "\u26A1"),    # ⚡
+        96: ("Thunderstorm + hail", "\u26A1"),
+        99: ("Thunderstorm + heavy hail", "\u26A1"),
+    }
+    return mapping.get(code, ("Unknown", "\u2600"))
+
+
+# ═══════════════════════════════════════════
+#  News Cache (RSS feeds, free, no key)
+# ═══════════════════════════════════════════
+
+news_cache = {"data": None, "fetched_at": 0}
+NEWS_TTL = 900  # refresh every 15 minutes
+
+RSS_FEEDS = [
+    ("https://feeds.bbci.co.uk/news/technology/rss.xml",             "BBC Tech"),
+    ("https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml",  "NY Times Tech"),
+    ("https://feeds.arstechnica.com/arstechnica/index",              "Ars Technica"),
+    ("https://www.theverge.com/rss/index.xml",                       "The Verge"),
+    ("https://hnrss.org/frontpage",                                  "Hacker News"),
+    ("https://www.wired.com/feed/rss",                               "Wired"),
+    ("https://techcrunch.com/feed/",                                 "TechCrunch"),
+    ("https://www.engadget.com/rss.xml",                             "Engadget"),
+]
+
+
+def fetch_news():
+    """Fetch latest news headlines from RSS feeds, shuffled for variety."""
+    try:
+        articles = []
+        for feed_url, source_name in RSS_FEEDS:
+            try:
+                resp = requests.get(feed_url, timeout=5)
+                resp.raise_for_status()
+                feed = feedparser.parse(resp.content)
+                for entry in feed.entries[:5]:
+                    articles.append({
+                        "headline": entry.get("title", "No title"),
+                        "source": source_name,
+                        "link": entry.get("link", ""),
+                        "published": entry.get("published", ""),
+                    })
+            except Exception:
+                continue
+
+        if articles:
+            random.shuffle(articles)
+            news_cache["data"] = articles
+            news_cache["fetched_at"] = time.time()
+        else:
+            # Don't poison the cache with an empty result (e.g. network wasn't
+            # ready at boot). Mark as "fetched a minute ago" so the background
+            # thread retries on its next tick instead of waiting a full TTL.
+            print("[News] No articles fetched — will retry shortly")
+            news_cache["fetched_at"] = time.time() - (NEWS_TTL - 60)
+            if news_cache["data"] is None:
+                news_cache["data"] = []
+    except Exception as e:
+        print(f"[News] Fetch failed: {e}")
+        news_cache["fetched_at"] = time.time() - (NEWS_TTL - 60)
+        if news_cache["data"] is None:
+            news_cache["data"] = []
+
+
+# ═══════════════════════════════════════════
+#  Background Fetch Thread
+# ═══════════════════════════════════════════
+
+def background_fetcher():
+    """Periodically refresh weather, news, and Epic freebies in the background.
+    Failed fetches leave `fetched_at` at its old value, so the next tick retries
+    — important for recovering from boot-time network races on the Pi."""
+    while True:
+        now = time.time()
+        if now - weather_cache["fetched_at"] >= WEATHER_TTL:
+            fetch_weather()
+        if now - news_cache["fetched_at"] >= NEWS_TTL:
+            fetch_news()
+        if now - epic_cache["fetched_at"] >= EPIC_TTL:
+            fetch_epic_games()
+        time.sleep(30)
+
+
+# ═══════════════════════════════════════════
+#  Routes — Pages
+# ═══════════════════════════════════════════
+
+@app.route("/")
+def index():
+    layout = read_json(LAYOUT_FILE, default=["clock", "weather", "sensors", "music",
+                                              "devices", "calendar", "news", "tasks", "voice"])
+    s = get_settings()
+    safe_settings = {k: v for k, v in s.items() if k != "navidromePass"}
+    safe_settings["navidromePassSet"] = bool(s.get("navidromePass"))
+    return render_template("index.html",
+                           init_layout=json.dumps(layout),
+                           init_settings=json.dumps(safe_settings))
+
+
+@app.route("/api/health")
+def api_health():
+    return jsonify({"ok": True})
+
+
+_version_cache = {"hash": None, "mtimes": {}}
+_VERSION_FILES = [
+    Path(__file__),
+    Path(__file__).parent / "templates" / "index.html",
+    Path(__file__).parent / "static" / "style.css",
+    Path(__file__).parent / "static" / "app.js",
+]
+
+@app.route("/api/version")
+def get_version():
+    """Returns a hash of all source files. Frontend polls this to auto-reload.
+    Uses mtime-based caching to avoid re-hashing unchanged files."""
+    current_mtimes = {}
+    for fp in _VERSION_FILES:
+        try:
+            current_mtimes[str(fp)] = fp.stat().st_mtime
+        except FileNotFoundError:
+            current_mtimes[str(fp)] = 0
+
+    if _version_cache["hash"] is None or current_mtimes != _version_cache["mtimes"]:
+        h = hashlib.md5()
+        for fp in _VERSION_FILES:
+            try:
+                h.update(fp.read_bytes())
+            except FileNotFoundError:
+                pass
+        _version_cache["hash"]   = h.hexdigest()
+        _version_cache["mtimes"] = current_mtimes
+
+    return jsonify({"version": _version_cache["hash"]})
+
+
+# ═══════════════════════════════════════════
+#  Routes — API
+# ═══════════════════════════════════════════
+
+# ── Settings ──
+
+@app.route("/api/settings", methods=["GET"])
+def api_get_settings():
+    s = get_settings()
+    s["navidromePassSet"] = bool(s.pop("navidromePass", ""))
+    return jsonify(s)
+
+@app.route("/api/settings", methods=["POST"])
+def api_save_settings():
+    global _settings_cache
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return jsonify({"error": "Expected an object"}), 400
+
+    # Guard: empty navidromePass means "don't change it" — otherwise saving any
+    # setting would silently wipe the stored password (server strips it from GET).
+    if data.get("navidromePass") == "":
+        data.pop("navidromePass", None)
+
+    # Validate lat/lon if provided
+    if "weatherLat" in data:
+        lat = data["weatherLat"]
+        if not isinstance(lat, (int, float)) or not math.isfinite(lat):
+            return jsonify({"error": "Invalid latitude"}), 400
+        data["weatherLat"] = max(-90.0, min(90.0, lat))
+    if "weatherLon" in data:
+        lon = data["weatherLon"]
+        if not isinstance(lon, (int, float)) or not math.isfinite(lon):
+            return jsonify({"error": "Invalid longitude"}), 400
+        data["weatherLon"] = max(-180.0, min(180.0, lon))
+
+    current = get_settings()
+    current.update(data)
+    _settings_cache = current
+    write_json(SETTINGS_FILE, current)
+    # If lat/lon or tempUnit changed, invalidate weather cache so it refetches
+    if any(k in data for k in ("weatherLat", "weatherLon", "tempUnit")):
+        weather_cache["fetched_at"] = 0
+    return jsonify(current)
+
+@app.route("/api/settings/background", methods=["POST"])
+def upload_background():
+    """Accept a background image file upload, save to static/backgrounds/."""
+    global _settings_cache
+    if "file" not in request.files:
+        return jsonify({"error": "No file"}), 400
+    f = request.files["file"]
+    if not f.filename:
+        return jsonify({"error": "Empty filename"}), 400
+    # Only allow image types
+    allowed = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+    safe_name = secure_filename(f.filename)
+    if not safe_name:
+        return jsonify({"error": "Invalid filename"}), 400
+    suffix = Path(safe_name).suffix.lower()
+    if suffix not in allowed:
+        return jsonify({"error": "Invalid file type"}), 400
+    dest = BACKGROUNDS_DIR / safe_name
+    # Guard against any remaining path traversal
+    if not dest.resolve().is_relative_to(BACKGROUNDS_DIR.resolve()):
+        return jsonify({"error": "Invalid path"}), 400
+    f.save(dest)
+    url = f"/static/backgrounds/{safe_name}"
+    # Save the URL into settings (update the in-memory cache too, or the new
+    # background stays invisible until the process restarts).
+    current = get_settings()
+    current["backgroundImage"] = url
+    _settings_cache = current
+    write_json(SETTINGS_FILE, current)
+    return jsonify({"url": url})
+
+# ── Layout ──
+
+@app.route("/api/layout", methods=["GET"])
+def get_layout():
+    layout = read_json(LAYOUT_FILE, default=["clock", "weather", "sensors", "music",
+                                               "devices", "calendar", "news", "tasks", "voice"])
+    return jsonify(layout)
+
+
+@app.route("/api/layout", methods=["POST"])
+def save_layout():
+    data = request.get_json()
+    if isinstance(data, list):
+        write_json(LAYOUT_FILE, data)
+        return jsonify({"status": "ok"})
+    return jsonify({"error": "Expected a list"}), 400
+
+
+# ── Weather ──
+
+@app.route("/api/weather")
+def get_weather():
+    if weather_cache["data"] is None:
+        fetch_weather()
+    return jsonify(weather_cache["data"])
+
+
+# ── News ──
+
+@app.route("/api/news")
+def get_news():
+    # Refetch on empty, not just None — otherwise an empty startup fetch
+    # (e.g. boot before the network is ready) would stick for the full TTL.
+    if not news_cache["data"]:
+        fetch_news()
+    pool = list(news_cache["data"] or [])
+    random.shuffle(pool)
+    return jsonify(pool)
+
+
+# ── Daily Quote ──
+
+quote_cache = {"data": None, "fetched_at": 0}
+QUOTE_TTL = 86400  # new quote every 24 hours
+
+# Shown when Ollama is unreachable so the widget never sits empty and the
+# endpoint never returns null (which would crash the frontend renderer).
+QUOTE_FALLBACK = [
+    {"content": "The best way to predict the future is to invent it.", "author": "Alan Kay"},
+    {"content": "Any sufficiently advanced technology is indistinguishable from magic.", "author": "Arthur C. Clarke"},
+    {"content": "The only way to do great work is to love what you do.", "author": "Steve Jobs"},
+    {"content": "First, solve the problem. Then, write the code.", "author": "John Johnson"},
+    {"content": "Talk is cheap. Show me the code.", "author": "Linus Torvalds"},
+]
+
+def fetch_quote():
+    """Generate a daily quote using Ollama (gemma4:e2b) running locally."""
+    s = get_settings()
+    ollama_url = s.get("ollamaUrl", "http://localhost:11434").rstrip("/")
+    try:
+        resp = requests.post(
+            f"{ollama_url}/api/generate",
+            json={
+                "model": "llama3.2:3b",
+                "prompt": (
+                    "Generate one original, thoughtful quote that feels timeless and inspiring. "
+                    "Reply with exactly two lines and nothing else:\n"
+                    "Line 1: the quote text\n"
+                    "Line 2: a short attribution (e.g. 'Ancient Proverb', 'Unknown', or an invented name)"
+                ),
+                "stream": False,
+            },
+            timeout=30,
+        )
+        resp.raise_for_status()
+        text = resp.json().get("response", "").strip()
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        content = lines[0].strip('"').strip() if lines else text
+        author  = lines[1].strip('—–-').strip() if len(lines) > 1 else "Gemma"
+        quote_cache["data"] = {"content": content, "author": author}
+        quote_cache["fetched_at"] = time.time()
+    except Exception as e:
+        print(f"[Quote] Ollama error: {e}")
+        # Never leave the cache empty — that makes /api/quote return null and
+        # re-run this 30s-timeout call on every request. Serve a fallback and
+        # back off so the next attempt is ~5 min away, not the next request.
+        if quote_cache["data"] is None:
+            quote_cache["data"] = random.choice(QUOTE_FALLBACK)
+        quote_cache["fetched_at"] = time.time() - (QUOTE_TTL - 300)
+
+@app.route("/api/quote")
+def get_quote():
+    now = time.time()
+    if quote_cache["data"] is None or now - quote_cache["fetched_at"] >= QUOTE_TTL:
+        fetch_quote()
+    return jsonify(quote_cache["data"])
+
+@app.route("/api/quote/refresh", methods=["POST"])
+def refresh_quote():
+    """Force a new quote immediately."""
+    quote_cache["fetched_at"] = 0
+    fetch_quote()
+    return jsonify(quote_cache["data"])
+
+
+# ── Epic Games Free Games ──
+
+epic_cache = {"data": None, "fetched_at": 0}
+EPIC_TTL = 3600  # refresh every hour (free games change weekly)
+
+def fetch_epic_games():
+    """Fetch currently free games from Epic Games Store."""
+    try:
+        url = "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions"
+        resp = requests.get(url, timeout=10)
+        resp.raise_for_status()
+        elements = resp.json()["data"]["Catalog"]["searchStore"]["elements"]
+
+        free = []
+        for game in elements:
+            promotions = game.get("promotions")
+            if not promotions:
+                continue
+            offers = promotions.get("promotionalOffers")
+            if not offers or not offers[0]["promotionalOffers"]:
+                continue
+
+            # Check if actually free: discountPrice == 0
+            price_info = game.get("price", {}).get("totalPrice", {})
+            if price_info.get("discountPrice", -1) != 0:
+                continue
+
+            offer = offers[0]["promotionalOffers"][0]
+
+            # Find a thumbnail image
+            thumb = ""
+            for img in game.get("keyImages", []):
+                if img.get("type") in ("Thumbnail", "OfferImageWide", "DieselStoreFrontWide"):
+                    thumb = img.get("url", "")
+                    break
+            if not thumb:
+                imgs = game.get("keyImages", [])
+                thumb = imgs[0]["url"] if imgs else ""
+
+            # Build store URL
+            slug = ""
+            mappings = game.get("catalogNs", {}).get("mappings", [])
+            if mappings:
+                slug = mappings[0].get("pageSlug", "")
+            if not slug:
+                slug = game.get("productSlug") or game.get("urlSlug") or ""
+            slug = slug.rstrip("/")
+
+            store_url = f"https://store.epicgames.com/en-US/p/{slug}" if slug else ""
+            original = price_info.get("fmtPrice", {}).get("originalPrice", "")
+
+            free.append({
+                "title": game.get("title", "Unknown"),
+                "image": thumb,
+                "url": store_url,
+                "endDate": offer.get("endDate", ""),
+                "originalPrice": original,
+            })
+
+        epic_cache["data"] = free
+        epic_cache["fetched_at"] = time.time()
+    except Exception as e:
+        print(f"[Epic] Fetch failed: {e}")
+        if epic_cache["data"] is None:
+            epic_cache["data"] = []
+
+
+EPIC_CLAIMED_FILE = DATA_DIR / "epic_claimed.json"
+
+def load_epic_claimed():
+    return list(_epic_claimed_titles())
+
+def save_epic_claimed(titles):
+    """Persist claimed titles, pruning entries not in the current feed and older than 30 days.
+    (We keep unknown titles for 30 days to survive TTL gaps between refreshes.)"""
+    current_titles = {g["title"] for g in (epic_cache.get("data") or [])}
+    cutoff = time.time() - 30 * 86400
+
+    # Load existing timestamped records if present, else build from plain list
+    raw = {}
+    if EPIC_CLAIMED_FILE.exists():
+        try:
+            raw = json.loads(EPIC_CLAIMED_FILE.read_text())
+            if isinstance(raw, list):
+                # Migrate old plain list — treat all as claimed now
+                raw = {t: time.time() for t in raw}
+        except (json.JSONDecodeError, ValueError):
+            raw = {}
+
+    # Merge new titles in
+    for t in titles:
+        if t not in raw:
+            raw[t] = time.time()
+
+    # Prune: keep if still in current feed OR claimed within 30 days
+    pruned = {t: ts for t, ts in raw.items() if t in current_titles or ts >= cutoff}
+    EPIC_CLAIMED_FILE.write_text(json.dumps(pruned))
+
+
+def _epic_claimed_titles():
+    """Return the set of claimed game titles."""
+    if EPIC_CLAIMED_FILE.exists():
+        try:
+            raw = json.loads(EPIC_CLAIMED_FILE.read_text())
+            if isinstance(raw, list):
+                return set(raw)
+            return set(raw.keys())
+        except (json.JSONDecodeError, ValueError):
+            return set()
+    return set()
+
+@app.route("/api/epic")
+def get_epic():
+    now = time.time()
+    if epic_cache["data"] is None or now - epic_cache["fetched_at"] >= EPIC_TTL:
+        fetch_epic_games()
+    claimed = load_epic_claimed()
+    games = []
+    for g in (epic_cache["data"] or []):
+        g2 = dict(g)
+        g2["claimed"] = g["title"] in claimed
+        games.append(g2)
+    return jsonify(games)
+
+@app.route("/api/epic/claim", methods=["POST"])
+def claim_epic():
+    claimed = load_epic_claimed()
+    titles = [g["title"] for g in (epic_cache["data"] or [])]
+    for t in titles:
+        if t not in claimed:
+            claimed.append(t)
+    save_epic_claimed(claimed)
+    return jsonify({"ok": True})
+
+
+# ── Navidrome / Subsonic Music API ──
+
+def _subsonic_url(endpoint, extra_params=""):
+    s = get_settings()
+    base = s.get("navidromeUrl", "").rstrip("/")
+    user = s.get("navidromeUser", "")
+    pwd  = s.get("navidromePass", "")
+    if not base or not user:
+        return None, "Navidrome not configured"
+    salt  = secrets.token_hex(6)
+    token = hashlib.md5((pwd + salt).encode()).hexdigest()
+    url = (f"{base}/rest/{endpoint}"
+           f"?u={user}&t={token}&s={salt}&v=1.16.1&c=nestpi&f=json"
+           f"{('&' + extra_params) if extra_params else ''}")
+    return url, None
+
+@app.route("/api/music/songs")
+def music_songs():
+    url, err = _subsonic_url("getRandomSongs", "size=30")
+    if err:
+        return jsonify({"error": err}), 400
+    try:
+        resp = requests.get(url, timeout=6)
+        data = resp.json().get("subsonic-response", {})
+        songs = data.get("randomSongs", {}).get("song", [])
+        return jsonify([{
+            "id":       s.get("id"),
+            "title":    s.get("title", "Unknown"),
+            "artist":   s.get("artist", "Unknown"),
+            "album":    s.get("album", ""),
+            "duration": s.get("duration", 0),
+            "coverArt": s.get("coverArt"),
+        } for s in songs])
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/music/stream/<song_id>")
+def music_stream(song_id):
+    url, err = _subsonic_url("stream", f"id={song_id}&maxBitRate=192&format=mp3")
+    if err:
+        return jsonify({"error": err}), 400
+    try:
+        with requests.get(url, stream=True, timeout=10) as upstream:
+            return Response(
+                stream_with_context(upstream.iter_content(chunk_size=8192)),
+                content_type=upstream.headers.get("Content-Type", "audio/mpeg"),
+            )
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/music/cover/<cover_id>")
+def music_cover(cover_id):
+    url, err = _subsonic_url("getCoverArt", f"id={cover_id}&size=120")
+    if err:
+        return jsonify({"error": err}), 400
+    try:
+        with requests.get(url, stream=True, timeout=6) as upstream:
+            return Response(
+                stream_with_context(upstream.iter_content(chunk_size=4096)),
+                content_type=upstream.headers.get("Content-Type", "image/jpeg"),
+            )
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── Streak Counter ──
+
+STREAK_DEFAULT = {
+    "count":     0,
+    "lastDate":  "",
+    "startDate": "",
+    "label":     "Day Streak",
+}
+
+@app.route("/api/streak", methods=["GET"])
+def get_streak():
+    data = {**STREAK_DEFAULT, **read_json(STREAK_FILE, {})}
+    today = datetime.now().strftime("%Y-%m-%d")
+    if data["lastDate"] != today:
+        data["count"]    += 1
+        data["lastDate"]  = today
+        if not data["startDate"]:
+            data["startDate"] = today
+        write_json(STREAK_FILE, data)
+    return jsonify(data)
+
+@app.route("/api/streak", methods=["PATCH"])
+def update_streak():
+    data = {**STREAK_DEFAULT, **read_json(STREAK_FILE, {})}
+    body = request.get_json()
+    if "label" in body:
+        data["label"] = body["label"]
+    if "count" in body:
+        data["count"] = body["count"]
+    write_json(STREAK_FILE, data)
+    return jsonify(data)
+
+@app.route("/api/streak/reset", methods=["POST"])
+def reset_streak():
+    today = datetime.now().strftime("%Y-%m-%d")
+    data  = {**STREAK_DEFAULT, "count": 0, "lastDate": today, "startDate": today}
+    write_json(STREAK_FILE, data)
+    return jsonify(data)
+
+
+# ── Tasks (full CRUD) ──
+
+def _reset_daily_tasks(tasks):
+    """Reset any daily tasks whose done_date is not today."""
+    today = datetime.now().strftime("%Y-%m-%d")
+    changed = False
+    for task in tasks:
+        if task.get("daily") and task.get("done") and task.get("done_date") != today:
+            task["done"] = False
+            task["done_date"] = None
+            changed = True
+    return changed
+
+
+@app.route("/api/tasks", methods=["GET"])
+def get_tasks():
+    tasks = read_json(TASKS_FILE, [])
+    if _reset_daily_tasks(tasks):
+        write_json(TASKS_FILE, tasks)
+    return jsonify(tasks)
+
+
+@app.route("/api/tasks", methods=["POST"])
+def add_task():
+    tasks = read_json(TASKS_FILE, [])
+    data = request.get_json()
+    new_id = max((t["id"] for t in tasks), default=0) + 1
+    task = {
+        "id": new_id,
+        "text": data.get("text", "New task"),
+        "done": False,
+        "color": data.get("color", "#f5b942"),
+        "daily": bool(data.get("daily", False)),
+        "done_date": None,
+    }
+    tasks.append(task)
+    write_json(TASKS_FILE, tasks)
+    return jsonify(task), 201
+
+
+@app.route("/api/tasks/<int:task_id>", methods=["PATCH"])
+def update_task(task_id):
+    tasks = read_json(TASKS_FILE, [])
+    data = request.get_json()
+    today = datetime.now().strftime("%Y-%m-%d")
+    for task in tasks:
+        if task["id"] == task_id:
+            if "done" in data:
+                task["done"] = data["done"]
+                if task.get("daily"):
+                    task["done_date"] = today if data["done"] else None
+            if "text" in data:
+                task["text"] = data["text"]
+            write_json(TASKS_FILE, tasks)
+            return jsonify(task)
+    return jsonify({"error": "Not found"}), 404
+
+
+@app.route("/api/tasks/<int:task_id>", methods=["DELETE"])
+def delete_task(task_id):
+    tasks = read_json(TASKS_FILE, [])
+    tasks = [t for t in tasks if t["id"] != task_id]
+    write_json(TASKS_FILE, tasks)
+    return jsonify({"status": "ok"})
+
+
+# ── Devices ──
+
+@app.route("/api/devices", methods=["GET"])
+def get_devices():
+    return jsonify(read_json(DEVICES_FILE, []))
+
+
+@app.route("/api/devices", methods=["POST"])
+def add_device():
+    devices = read_json(DEVICES_FILE, [])
+    data = request.get_json()
+    new_id = max((d["id"] for d in devices), default=-1) + 1
+    device = {
+        "id":         new_id,
+        "name":       data.get("name", "New Device"),
+        "icon":       data.get("icon", "💡"),
+        "on":         False,
+        "status":     "Off",
+        "type":       data.get("type", "light"),
+        "onUrl":      data.get("onUrl", ""),
+        "offUrl":     data.get("offUrl", ""),
+        "kasaIp":     data.get("kasaIp", ""),
+        "brightness": 100,
+        "hue":        30,
+        "saturation": 80,
+    }
+    devices.append(device)
+    write_json(DEVICES_FILE, devices)
+    return jsonify(device), 201
+
+
+@app.route("/api/devices/<int:device_id>", methods=["PATCH"])
+def update_device(device_id):
+    devices = read_json(DEVICES_FILE, [])
+    data = request.get_json()
+    for device in devices:
+        if device["id"] == device_id:
+            # Persist metadata changes
+            for field in ["name", "icon", "onUrl", "offUrl", "kasaIp"]:
+                if field in data:
+                    device[field] = data[field]
+
+            kasa_ip = device.get("kasaIp", "").strip()
+
+            # Handle power / brightness / color
+            is_control = any(k in data for k in ("on", "brightness", "hue", "saturation"))
+            if is_control:
+                if "on" in data:
+                    device["on"]     = data["on"]
+                    device["status"] = "On" if data["on"] else "Off"
+                for field in ("brightness", "hue", "saturation"):
+                    if field in data:
+                        device[field] = data[field]
+
+                if kasa_ip:
+                    # Build Kasa light state
+                    state = {}
+                    if "on" in data:
+                        state["on_off"] = 1 if data["on"] else 0
+                    if "brightness" in data:
+                        state["brightness"] = data["brightness"]
+                        state["on_off"] = 1
+                    if "hue" in data or "saturation" in data:
+                        state["hue"]        = device.get("hue", 30)
+                        state["saturation"] = device.get("saturation", 80)
+                        state["brightness"] = device.get("brightness", 100)
+                        state["color_temp"] = 0
+                        state["on_off"]     = 1
+                    _state = state
+                    _name  = device["name"]
+                    threading.Thread(
+                        target=lambda ip=kasa_ip, s=_state, n=_name: _kasa_fire(ip, s, n),
+                        daemon=True,
+                    ).start()
+                else:
+                    # Plain HTTP URL control
+                    if "on" in data:
+                        url = device.get("onUrl" if data["on"] else "offUrl", "")
+                        if url:
+                            _name = device["name"]
+                            threading.Thread(
+                                target=lambda u=url, n=_name: _url_fire(u, n),
+                                daemon=True,
+                            ).start()
+
+            write_json(DEVICES_FILE, devices)
+            return jsonify(device)
+    return jsonify({"error": "Not found"}), 404
+
+
+@app.route("/api/devices/<int:device_id>", methods=["DELETE"])
+def delete_device(device_id):
+    devices = read_json(DEVICES_FILE, [])
+    devices = [d for d in devices if d["id"] != device_id]
+    write_json(DEVICES_FILE, devices)
+    return jsonify({"ok": True})
+
+
+DEFAULT_DEVICES = [
+    {"id": 0, "name": "Room Light",  "icon": "💡", "on": False, "status": "Off", "type": "light",  "onUrl": "", "offUrl": "", "kasaIp": "", "brightness": 100, "hue": 30, "saturation": 80},
+    {"id": 1, "name": "Room Switch", "icon": "🔌", "on": False, "status": "Off", "type": "switch", "onUrl": "", "offUrl": "", "kasaIp": "", "brightness": 100, "hue": 30, "saturation": 80},
+]
+
+@app.route("/api/devices/reset", methods=["POST"])
+def reset_devices():
+    write_json(DEVICES_FILE, DEFAULT_DEVICES)
+    return jsonify(DEFAULT_DEVICES)
+
+
+# ── Sensors (live from a microcontroller on your LAN) ──
+# Point this at your own sensor microcontroller (ESP32/Arduino/etc.) that serves
+# JSON like {"temperature": 22.5, "humidity": 48, "pressure": 1013} over HTTP.
+SENSOR_URL = "http://192.168.1.50/api/data"
+
+@app.route("/api/sensors")
+def get_sensors():
+    # Real CPU temperature from the Pi itself
+    cpu_temp = None
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp", "r") as f:
+            cpu_temp = round(int(f.read().strip()) / 1000, 1)
+    except (FileNotFoundError, ValueError):
+        pass
+
+    # Live readings from microcontroller (SHT40 + BMP280)
+    try:
+        resp = requests.get(SENSOR_URL, timeout=5)
+        resp.raise_for_status()
+        raw = resp.json()
+        return jsonify({
+            "temperature": raw.get("temperature_c"),
+            "temperature_f": raw.get("temperature_f"),
+            "humidity": raw.get("humidity"),
+            "pressure": raw.get("pressure_hpa"),
+            "altitude": raw.get("altitude_m"),
+            "bmp_temperature": raw.get("bmp_temperature_c"),
+            "sht40_ok": raw.get("sht40_ok"),
+            "bmp280_ok": raw.get("bmp280_ok"),
+            "sensor_uptime": raw.get("uptime_seconds"),
+            "cpu_temp": cpu_temp,
+        })
+    except Exception as e:
+        print(f"[Sensors] Microcontroller unreachable: {e}")
+        return jsonify({
+            "temperature": None,
+            "humidity": None,
+            "pressure": None,
+            "altitude": None,
+            "cpu_temp": cpu_temp,
+            "error": "Sensor offline",
+        })
+
+
+@app.route("/api/exit", methods=["POST"])
+def exit_app():
+    """Shut down the app cleanly."""
+    import os, signal
+    os.kill(os.getpid(), signal.SIGTERM)
+    return "", 204
+
+
+# ═══════════════════════════════════════════
+#  Start
+# ═══════════════════════════════════════════
+
+if __name__ == "__main__":
+    import webview
+
+    class Api:
+        def __init__(self):
+            self._window = None
+        def set_window(self, window):
+            self._window = window
+        def close(self):
+            if self._window:
+                self._window.destroy()
+
+    api_bridge = Api()
+
+    # Wait briefly for the network before the initial fetches. On the Pi, this
+    # script often launches before Wi-Fi is associated, and blowing 10s per
+    # timed-out request at boot means the UI loads with "Unavailable" stuck on
+    # every card. Quick TCP probe to a known host; skip initial fetch if down
+    # and let the background fetcher pick it up 30s later.
+    def _network_ready(timeout=1.0):
+        try:
+            with socket.create_connection(("1.1.1.1", 53), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    print("[NestPi] Waiting for network...")
+    network_up = False
+    for _ in range(15):  # up to ~15s
+        if _network_ready():
+            network_up = True
+            break
+        time.sleep(1)
+
+    if network_up:
+        print("[NestPi] Fetching weather...")
+        fetch_weather()
+        print("[NestPi] Fetching news...")
+        fetch_news()
+    else:
+        print("[NestPi] Network not ready — background fetcher will retry.")
+
+    print("[NestPi] Starting background fetcher...")
+
+    fetcher = threading.Thread(target=background_fetcher, daemon=True)
+    fetcher.start()
+
+    # Run Flask in a background thread — PyWebView must own the main thread
+    flask_thread = threading.Thread(
+        target=lambda: app.run(host="127.0.0.1", port=5000, debug=False, use_reloader=False),
+        daemon=True,
+    )
+    flask_thread.start()
+
+    # Wait until Flask is actually responding before opening the window
+    for _ in range(30):
+        try:
+            requests.get("http://127.0.0.1:5000/api/layout", timeout=1)
+            break
+        except Exception:
+            time.sleep(0.5)
+
+    print("[NestPi] Opening window...")
+    window = webview.create_window(
+        "NestPi",
+        "http://127.0.0.1:5000",
+        fullscreen=True,
+        frameless=True,
+        js_api=api_bridge,
+    )
+    api_bridge.set_window(window)
+    webview.start()
