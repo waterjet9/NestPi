@@ -87,9 +87,11 @@ PROMPT="You are the NestPi morning-update routine running unattended at 6 AM on 
 
 ${LAST_ANSWER}
 
-Make ONE small, safe, tasteful improvement to the dashboard. STRICT RULES:
+Make ONE small, safe, genuine improvement to the dashboard. STRICT RULES:
 - You may ONLY edit static/app.js and/or static/style.css. NEVER edit app.py, templates/index.html, or anything under data/ except the one note file named below.
-- Keep it SMALL, reversible and low-risk: visual polish, spacing, a subtle micro-animation, color/theme refinement, nicer copy, a small UX nicety. Do NOT add new backend dependencies, network calls, or large rewrites.
+- IMPROVE, don't decorate. Good: fixing a rough edge, misalignment, contrast/readability problem, text overflow, awkward spacing, inconsistent styling between widgets, or a small UX friction. BANNED: decorative flourishes — bouncing/pulsing/floating icons, shimmer, glow, gradients-for-their-own-sake, or any animation that runs continuously (the WebKitGTK kiosk compositor never sleeps while one is running). If you can't find a genuine improvement, change nothing — that is a valid outcome.
+- Stay strictly inside the existing \"Flight Deck\" design language (tokens in :root of style.css): flat hairline-bordered cards, tick-mark rules, phosphor amber/cyan on slate, Rajdhani display / IBM Plex Sans body / IBM Plex Mono for numeric readouts, per-widget live LEDs, three themes (dark, light daylight-cockpit, night-ops red). Do not introduce new colors, fonts, radii, or shadows outside those tokens.
+- Keep it SMALL, reversible and low-risk. Do NOT add new backend dependencies, network calls, or large rewrites.
 - Match the existing code style. Do not break existing behavior. When unsure, make a smaller change.
 - After editing, run: node --check static/app.js   — it MUST pass.
 
@@ -101,7 +103,7 @@ Do NOT write any other file. If no safe change is worth making, revert your edit
 
 # ── Run the agent (headless, no prompts, limited tools) ──
 claude -p "$PROMPT" \
-  --model claude-sonnet-4-6 \
+  --model claude-fable-5 \
   --permission-mode bypassPermissions \
   --allowedTools "Read,Edit,Write,Bash" \
   >> "$LOG" 2>&1
