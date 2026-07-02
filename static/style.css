@@ -32,6 +32,10 @@
   --transition: 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   --font-display: 'Outfit', sans-serif;
   --font-body: 'Plus Jakarta Sans', sans-serif;
+  /* Autoresize scales — --widget-scale is set per-widget by ResizeObserver,
+     --base-scale is set from the user's font-size setting */
+  --widget-scale: 1;
+  --base-scale: 1;
 }
 
 *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
@@ -56,7 +60,10 @@ html, body {
   position: absolute;
   border-radius: 50%;
   opacity: 0.04;
-  animation: orbFloat 120s linear infinite;
+  /* perf: orbs are static. Animating these large gradient layers kept the
+     WebKitGTK compositor repainting at 60fps forever (idle CPU/GPU drain).
+     The motion was imperceptible at 120s+/opacity 0.04 anyway. To restore:
+     animation: orbFloat 120s linear infinite; */
 }
 .ambient-bg .orb:nth-child(1) {
   width: 500px; height: 500px;
@@ -80,6 +87,10 @@ html, body {
   0%, 100% { transform: translate(0, 0) scale(1); }
   33% { transform: translate(30px, -40px) scale(1.05); }
   66% { transform: translate(-20px, 30px) scale(0.95); }
+}
+@keyframes weatherFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
 }
 
 /* ── Dashboard Layout ── */
@@ -109,6 +120,13 @@ html, body {
   padding-left: 14px;
   border-left: 1px solid var(--border-card);
 }
+@keyframes greetingFade {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.topbar-greeting.greeting-fade {
+  animation: greetingFade 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
 .topbar-right { display: flex; align-items: center; gap: 8px; }
 .topbar-btn {
   width: 34px; height: 34px;
@@ -134,17 +152,31 @@ html, body {
 
 /* ── Widget Grid ── */
 .widget-area {
-  flex: 1; overflow-y: auto; overflow-x: hidden;
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
-  scrollbar-width: none; padding-bottom: 20px;
+  scrollbar-width: none; padding-bottom: 8px;
+  display: flex; flex-direction: column;
 }
 .widget-area::-webkit-scrollbar { display: none; }
 
+/* Auto-fill: rows stretch (1fr) so widgets grow to fill the full screen height
+   with no empty band. minmax keeps a floor so very dense layouts degrade to
+   scrolling instead of squashing. The per-widget ResizeObserver scales hero
+   text/icons up to match the larger islands.
+
+   IMPORTANT: the grid fills via `flex: 1 0 auto` inside the flex-column
+   .widget-area — NOT a percentage `min-height: 100%`. WebKitGTK (the kiosk's
+   PyWebView renderer) collapses `minmax(_, 1fr)` rows into thin horizontal
+   strips on any relayout (a popup paint, an RDP/VNC connect resizing the
+   display) when the grid's height comes from a percentage, because that height
+   is indefinite during track sizing. A flex-resolved height is definite, so
+   the 1fr rows stay stable across relayouts. */
 .widget-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  grid-auto-rows: minmax(130px, auto);
+  grid-auto-rows: minmax(110px, 1fr);
   gap: 8px; transition: var(--transition);
+  flex: 1 0 auto;
 }
 
 /* ── Widget Cards ── */
@@ -190,6 +222,7 @@ html, body {
 .widget-body {
   flex: 1; display: flex; flex-direction: column;
   justify-content: center;
+  min-height: 0; /* allow scrollable children (e.g. task-list) to shrink */
 }
 
 /* ── Edit Mode ── */
@@ -258,6 +291,22 @@ html, body {
   color: var(--accent);
 }
 
+/* Replace-with picker (freebie widgets, edit mode only) */
+.widget-replace-bar { display: none; margin-top: 6px; flex-shrink: 0; }
+.edit-mode .widget-replace-bar { display: block; }
+.widget-replace-select {
+  width: 100%;
+  padding: 4px 6px;
+  font-size: 10px; font-weight: 600;
+  border: 1px solid var(--border-card);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  outline: none;
+}
+.widget-replace-select:focus { border-color: var(--accent); }
+
 .widget.dragging {
   opacity: 0.5; transform: scale(0.95);
   animation: none !important;
@@ -269,72 +318,114 @@ html, body {
   animation: none !important;
 }
 
+.widget-grid:not(.edit-mode) .widget:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: var(--shadow-card), 0 6px 24px rgba(0,0,0,0.45);
+  transform: translateY(-2px);
+}
+
 /* ── Clock ── */
 .clock-time {
   font-family: var(--font-display);
-  font-size: 38px; font-weight: 300;
+  font-size: calc(38px * var(--base-scale) * var(--widget-scale));
+  font-weight: 300;
   letter-spacing: -2px; line-height: 1;
 }
 .clock-seconds {
-  font-size: 16px; font-weight: 400;
+  font-size: calc(16px * var(--base-scale) * var(--widget-scale));
+  font-weight: 400;
   color: var(--accent); margin-left: 3px;
   vertical-align: super;
 }
 .clock-period {
-  font-size: 13px; font-weight: 500;
+  font-size: calc(13px * var(--base-scale) * var(--widget-scale));
+  font-weight: 500;
   color: var(--text-dim); margin-left: 4px;
 }
 .clock-date {
-  font-size: 12px; font-weight: 500;
+  font-size: calc(12px * var(--base-scale) * var(--widget-scale));
+  font-weight: 500;
   color: var(--text-secondary); margin-top: 4px;
 }
 
 /* ── Clock + Weather combined ── */
-.cw-layout {
-  display: flex; align-items: stretch; gap: 0; flex: 1; height: 100%;
-}
-.cw-left {
-  display: flex; flex-direction: column; justify-content: center;
-  flex: 0 0 auto; padding-right: 16px;
-}
-.cw-divider {
-  width: 1px; background: var(--border);
-  margin: 4px 0; align-self: stretch; flex-shrink: 0;
-}
-.cw-right {
-  flex: 1; padding-left: 16px;
-  display: flex; flex-direction: column; justify-content: center;
-}
 .cw-top {
   display: flex; align-items: center; gap: 10px; margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+
+/* Stacked wide layout — temperature/weather on top, clock below */
+.cw-stacked {
+  display: flex; flex-direction: column;
+  gap: 10px; flex: 1; height: 100%;
+  justify-content: center;
+}
+.cw-stacked-weather {
+  display: flex; flex-direction: column;
+  gap: 6px;
+}
+.cw-stacked-weather .cw-top {
+  gap: 14px; margin-bottom: 0;
+}
+.cw-stacked-weather .weather-desc {
+  margin-top: 0; margin-left: auto;
+  align-self: center;
+}
+.cw-stacked-divider {
+  height: 1px; background: var(--border-card);
+  margin: 2px 0;
+}
+.cw-stacked-clock {
+  display: flex; flex-direction: column;
 }
 
 .cw-stack {
-  display: flex; flex-direction: column; justify-content: center; height: 100%;
+  display: flex; flex-direction: column; justify-content: center;
+  height: 100%; gap: 2px; overflow: hidden;
 }
-.cw-stack-top {
-  display: flex; align-items: center; justify-content: space-between;
+/* Temperature-on-top row: weather icon + temp, with forecast description inline to the right */
+.cw-weather-top {
+  display: flex; align-items: baseline; gap: 6px;
+  min-width: 0;
 }
-.cw-stack-weather {
-  display: flex; align-items: center; gap: 4px;
+.cw-sm-time { font-size: calc(26px * var(--base-scale) * var(--widget-scale)); letter-spacing: -1px; line-height: 1.05; }
+.cw-sm-icon {
+  font-size: calc(20px * var(--base-scale) * var(--widget-scale));
+  line-height: 1; flex-shrink: 0;
+  font-family: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji",
+               "Segoe UI Symbol", "Symbola", "DejaVu Sans", sans-serif;
 }
-.cw-sm-time { font-size: 26px; letter-spacing: -1px; }
-.cw-sm-icon { font-size: 20px; }
-.cw-sm-temp { font-size: 18px; letter-spacing: -0.5px; }
-.cw-sm-temp sup { font-size: 11px; }
+.cw-sm-temp { font-size: calc(18px * var(--base-scale) * var(--widget-scale)); letter-spacing: -0.5px; line-height: 1; flex-shrink: 0; }
+.cw-sm-temp sup { font-size: calc(11px * var(--base-scale) * var(--widget-scale)); }
+.cw-sm-desc {
+  font-size: calc(10px * var(--base-scale) * var(--widget-scale));
+  color: var(--text-dim);
+  margin-left: 2px;
+  flex: 1 1 auto; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cw-sm-date { font-size: calc(11px * var(--base-scale) * var(--widget-scale)); margin-top: 2px; }
 
 /* ── Weather ── */
 .weather-main { display: flex; align-items: center; gap: 16px; }
 .weather-temp {
   font-family: var(--font-display);
-  font-size: 36px; font-weight: 300;
+  font-size: calc(36px * var(--base-scale) * var(--widget-scale));
+  font-weight: 300;
   letter-spacing: -2px; line-height: 1;
 }
 .weather-temp sup {
-  font-size: 18px; font-weight: 400;
+  font-size: calc(18px * var(--base-scale) * var(--widget-scale));
+  font-weight: 400;
   color: var(--text-secondary); vertical-align: super;
 }
-.weather-icon { font-size: 34px; line-height: 1; }
+.weather-icon {
+  font-size: calc(34px * var(--base-scale) * var(--widget-scale));
+  line-height: 1;
+  font-family: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji",
+               "Segoe UI Symbol", "Symbola", "DejaVu Sans", sans-serif;
+  /* perf: disabled (kept compositor awake). Restore: animation: weatherFloat 4s ease-in-out infinite; */
+}
 .weather-desc {
   font-size: 12px; color: var(--text-secondary);
   margin-top: 6px; font-weight: 500;
@@ -426,14 +517,18 @@ html, body {
 }
 .sensor-row-val {
   font-family: var(--font-display);
-  font-size: 17px; font-weight: 500; letter-spacing: -0.5px;
+  font-size: calc(17px * var(--base-scale) * var(--widget-scale));
+  font-weight: 500; letter-spacing: -0.5px;
 }
 .sensor-row-val.temp-val { color: var(--coral); }
 .sensor-row-val.humid-val { color: var(--blue); }
 .sensor-row-val.pressure-val { color: var(--teal); }
 .sensor-row-val.air-val { color: var(--green); }
 .sensor-unit { font-size: 12px; font-weight: 400; color: var(--text-dim); }
-.sensor-status-line { font-size: 10px; color: var(--text-dim); margin-top: 4px; text-align: right; }
+.sensor-status-line { font-size: 10px; color: var(--text-dim); margin-top: 4px; text-align: right; transition: color 0.2s ease; }
+.sensor-status-line.offline { color: var(--coral); font-weight: 600; }
+.sensor-row-valgroup { display: flex; align-items: center; gap: 8px; }
+.sensor-humid-trend { font-size: 10px; color: var(--text-dim); font-style: italic; opacity: 0.75; }
 
 /* ── Devices ── */
 .device-list { display: flex; flex-direction: column; gap: 8px; flex: 1; }
@@ -444,6 +539,7 @@ html, body {
   background: rgba(255,255,255,0.02);
   transition: var(--transition);
 }
+.device-row:hover { background: rgba(255,255,255,0.05); }
 .device-top-row {
   display: flex; align-items: center; gap: 12px;
 }
@@ -488,8 +584,7 @@ html, body {
 }
 .device-icon.on { background: var(--accent-soft); }
 .device-icon.off { background: rgba(255,255,255,0.04); }
-.device-name { flex: 1; font-size: 14px; font-weight: 500; }
-.device-status { font-size: 12px; color: var(--text-dim); }
+.device-name { flex: 1; font-size: 14px; font-weight: 500; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .toggle {
   width: 44px; height: 24px;
@@ -514,11 +609,19 @@ html, body {
 
 /* ── News ── */
 .news-list { display: flex; flex-direction: column; gap: 12px; flex: 1; }
+@keyframes newsItemIn {
+  from { opacity: 0; transform: translateY(6px); }
+}
 .news-item {
   display: flex; gap: 12px;
   padding-bottom: 12px;
   border-bottom: 1px solid rgba(255,255,255,0.04);
+  animation: newsItemIn 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
+.news-item:nth-child(2) { animation-delay: 0.07s; }
+.news-item:nth-child(3) { animation-delay: 0.14s; }
+.news-item:nth-child(4) { animation-delay: 0.21s; }
+.news-item:nth-child(5) { animation-delay: 0.28s; }
 .news-item:last-child { border-bottom: none; padding-bottom: 0; }
 .news-badge {
   width: 6px; height: 6px;
@@ -531,6 +634,17 @@ html, body {
 .news-source {
   font-size: 11px; color: var(--text-dim);
   margin-top: 3px; text-transform: uppercase; letter-spacing: 0.5px;
+}
+.news-age {
+  opacity: 0.65; text-transform: none; letter-spacing: 0;
+}
+.news-tag {
+  display: inline-block;
+  font-size: 9px; font-weight: 700; letter-spacing: 0.6px;
+  text-transform: uppercase;
+  padding: 1px 5px; border-radius: 3px;
+  background: var(--accent-soft); color: var(--accent);
+  margin-right: 5px; vertical-align: 1px;
 }
 .news-loading {
   color: var(--text-dim); font-size: 13px;
@@ -555,12 +669,22 @@ html, body {
 }
 
 /* ── Tasks ── */
-.task-list { display: flex; flex-direction: column; gap: 6px; flex: 1; overflow-y: auto; }
+.task-list {
+  display: flex; flex-direction: column; gap: 4px;
+  flex: 1 1 0; min-height: 0;
+  overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: thin;
+  padding-right: 2px;
+}
+.task-list::-webkit-scrollbar { width: 4px; }
+.task-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 2px; }
 .task-item {
   display: flex; align-items: center; gap: 10px;
-  padding: 8px 10px;
+  padding: 6px 8px 6px 10px;
   border-radius: var(--radius-sm);
+  border-left: 3px solid transparent;
   transition: var(--transition);
+  flex-shrink: 0;
 }
 .task-check {
   width: 20px; height: 20px;
@@ -575,6 +699,15 @@ html, body {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--bg-deep);
+}
+@keyframes checkPop {
+  0%   { transform: scale(1); }
+  45%  { transform: scale(1.38); }
+  72%  { transform: scale(0.88); }
+  100% { transform: scale(1); }
+}
+.task-check.check-pop {
+  animation: checkPop 0.3s cubic-bezier(0.2, 0, 0.3, 1.4);
 }
 .task-text { font-size: 14px; font-weight: 500; flex: 1; }
 .task-text.done { text-decoration: line-through; color: var(--text-dim); }
@@ -642,12 +775,15 @@ html, body {
   justify-content: center; gap: 4px; flex: 1;
 }
 .streak-number {
-  font-size: 52px; font-weight: 800;
+  font-size: calc(52px * var(--base-scale) * var(--widget-scale));
+  font-weight: 800;
   font-family: var(--font-display);
   line-height: 1;
-  background: linear-gradient(135deg, var(--accent), #e8832a);
+  background: linear-gradient(135deg, var(--accent), #e8832a, var(--accent));
+  background-size: 200% 200%;
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;
   background-clip: text;
+  /* perf: disabled (kept compositor awake). Restore: animation: streakFlame 4s ease-in-out infinite; */
 }
 .streak-label {
   font-size: 13px; font-weight: 600;
@@ -671,15 +807,34 @@ html, body {
 .streak-edit-btn:hover  { border-color: var(--accent); color: var(--accent); }
 .streak-reset-btn { color: var(--text-dim); }
 .streak-reset-btn:hover { border-color: var(--coral); color: var(--coral); }
+@keyframes streakFlame {
+  0%, 100% { background-position: 0% 50%; }
+  50%       { background-position: 100% 50%; }
+}
 
 /* ── Quote ── */
 .quote-body {
   display: flex; flex-direction: column;
   justify-content: center; flex: 1;
   position: relative; gap: 8px;
+  overflow: hidden; min-height: 0;
+}
+.quote-body::before {
+  content: '\201C';
+  position: absolute;
+  top: -0.05em; left: 0;
+  font-size: 4em;
+  color: var(--accent);
+  opacity: 0.11;
+  font-style: italic;
+  line-height: 1;
+  pointer-events: none;
+  user-select: none;
 }
 .quote-text {
-  font-size: 14px; font-weight: 400;
+  position: relative;
+  font-size: calc(14px * var(--base-scale) * var(--widget-scale));
+  font-weight: 400;
   line-height: 1.55; color: var(--text-primary);
   font-style: italic;
 }
@@ -697,6 +852,21 @@ html, body {
   line-height: 1;
 }
 .quote-refresh-btn:hover { color: var(--accent); transform: rotate(180deg); }
+@keyframes quoteRefreshSpin {
+  to { transform: rotate(360deg); }
+}
+.quote-refresh-btn.refreshing {
+  animation: quoteRefreshSpin 0.7s linear infinite;
+  color: var(--accent);
+  opacity: 0.7;
+}
+@keyframes quoteFadeIn {
+  from { opacity: 0; transform: translateY(7px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.quote-animate-in {
+  animation: quoteFadeIn 0.45s ease-out both;
+}
 
 /* ── Epic Games ── */
 .epic-list {
@@ -704,8 +874,20 @@ html, body {
   overflow-x: auto; overflow-y: hidden;
   scrollbar-width: none;
   flex-wrap: wrap;
+  min-height: 0;
 }
 .epic-list::-webkit-scrollbar { display: none; }
+/* Compact (no-thumbnail) mode: stack rows and scroll vertically inside the
+   widget so many free games never spill past its border. Triggered by JS when
+   the widget is 1 column or there are 3+ games. */
+.epic-list.epic-list-compact {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  overflow-x: hidden;
+  overflow-y: auto;
+  align-items: stretch;
+  min-height: 0;
+}
 .epic-card {
   display: flex; flex-direction: column;
   min-width: 130px; max-width: 180px;
@@ -736,14 +918,15 @@ html, body {
 .epic-meta {
   display: flex; align-items: center; gap: 6px;
 }
-.epic-free-badge {
+/* Store badge on the combined Free Games widget (Epic vs Steam). */
+.epic-store-badge {
   font-size: 10px; font-weight: 800;
   letter-spacing: 0.5px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: #2a7b2e;
-  color: #a5f5a8;
 }
+.epic-store-epic  { background: #2a2d3e; color: #ffffff; }
+.epic-store-steam { background: #1b2838; color: #66c0f4; }
 .epic-orig {
   font-size: 11px; color: var(--text-dim);
   text-decoration: line-through;
@@ -762,14 +945,6 @@ html, body {
 }
 .epic-compact .epic-info { padding: 0; }
 .epic-compact .epic-title { font-size: 12px; -webkit-line-clamp: 1; }
-.epic-claimed-badge {
-  font-size: 10px; font-weight: 800;
-  letter-spacing: 0.5px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: #1a5276;
-  color: #85c1e9;
-}
 .epic-got-btn {
   align-self: center;
   margin-top: 8px;
@@ -1100,6 +1275,11 @@ html, body {
   border-radius: 50%; background: var(--green);
   display: inline-block;
   box-shadow: 0 0 8px var(--green-glow);
+  /* perf: disabled (kept compositor awake). Restore: animation: statusPulse 3s ease-in-out infinite; */
+}
+@keyframes statusPulse {
+  0%, 100% { transform: scale(1);   opacity: 0.7; }
+  50%       { transform: scale(1.2); opacity: 1;   }
 }
 
 /* ── Light Theme ── */
@@ -1168,6 +1348,7 @@ html, body {
 [data-theme="light"] .device-row {
   background: rgba(0,0,0,0.02);
 }
+[data-theme="light"] .device-row:hover { background: rgba(0,0,0,0.05); }
 [data-theme="light"] .device-icon.off {
   background: rgba(0,0,0,0.04);
 }
@@ -1289,13 +1470,14 @@ html, body {
 
 [data-theme="night"] .sensor-row { border-bottom-color: rgba(255,255,255,0.02); }
 [data-theme="night"] .device-row { background: rgba(255,255,255,0.01); }
+[data-theme="night"] .device-row:hover { background: rgba(255,255,255,0.03); }
 [data-theme="night"] .cal-event { background: rgba(255,255,255,0.01); }
 [data-theme="night"] .news-item { border-bottom-color: rgba(255,255,255,0.015); }
 [data-theme="night"] .music-progress { background: rgba(255,255,255,0.03); }
 [data-theme="night"] .task-check { border-color: rgba(255,255,255,0.06); }
 [data-theme="night"] .task-input { background: rgba(255,255,255,0.015); border-color: rgba(255,255,255,0.02); }
 [data-theme="night"] .statusbar { border-top-color: rgba(255,255,255,0.01); }
-[data-theme="night"] .status-dot { box-shadow: none; }
+[data-theme="night"] .status-dot { box-shadow: none; animation: none; }
 [data-theme="night"] .remove-btn { border-color: #000; }
 
 [data-theme="night"] .add-panel { background: #050505; }
@@ -1303,6 +1485,123 @@ html, body {
 [data-theme="night"] .add-panel-close { background: rgba(255,255,255,0.03); }
 [data-theme="night"] .add-widget-option { background: rgba(255,255,255,0.01); border-color: rgba(255,255,255,0.02); }
 [data-theme="night"] .add-widget-option:hover { background: rgba(255,255,255,0.025); }
+
+/* ═══════════════════════════════════════════
+   Idle Screen — shown after 10 min of inactivity
+   Each theme gets a distinct typographic treatment.
+   ═══════════════════════════════════════════ */
+
+.idle-screen {
+  position: fixed; inset: 0;
+  z-index: 10000;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 1s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.idle-screen.visible {
+  opacity: 1;
+  pointer-events: auto;
+  cursor: none;
+}
+.idle-time {
+  line-height: 0.95;
+  text-align: center;
+  user-select: none;
+}
+.idle-date {
+  position: absolute;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  user-select: none;
+  white-space: nowrap;
+}
+
+/* ── Default / Dark theme idle: elegant, ultra-thin, warm glow ── */
+.idle-screen {
+  background:
+    radial-gradient(ellipse at 50% 40%, rgba(217,160,48,0.05) 0%, transparent 60%),
+    #05050a;
+}
+.idle-time {
+  font-family: var(--font-display);
+  font-weight: 200;
+  font-size: 22vw;
+  letter-spacing: -0.05em;
+  color: #e8e2d4;
+  text-shadow: 0 0 80px rgba(217, 160, 48, 0.25);
+  /* perf: disabled. Ran 60fps full-screen while idle. Restore: animation: idleBreathe 10s ease-in-out infinite; */
+}
+.idle-date {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 8px;
+  text-transform: uppercase;
+  color: rgba(217, 160, 48, 0.55);
+}
+@keyframes idleBreathe {
+  0%, 100% { opacity: 0.85; }
+  50%      { opacity: 1; }
+}
+
+/* ── Light theme idle: editorial, bold, black on paper ── */
+[data-theme="light"] .idle-screen {
+  background:
+    radial-gradient(ellipse at 50% 120%, #e4dac6 0%, #f3ebd9 55%, #f7f1e3 100%);
+}
+[data-theme="light"] .idle-time {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 18vw;
+  letter-spacing: -0.08em;
+  color: #1a1714;
+  text-shadow: none;
+  animation: none;
+}
+[data-theme="light"] .idle-date {
+  font-family: var(--font-body);
+  font-style: italic;
+  font-weight: 400;
+  font-size: 13px;
+  letter-spacing: 1px;
+  text-transform: none;
+  color: #6b5f4c;
+  border-top: 1px solid rgba(26,23,20,0.18);
+  padding-top: 10px;
+  min-width: 280px;
+  text-align: center;
+}
+
+/* ── Night theme idle: dim amber monospace, preserves night vision ── */
+[data-theme="night"] .idle-screen {
+  background: #000;
+}
+[data-theme="night"] .idle-time {
+  font-family: 'Courier New', 'Menlo', monospace;
+  font-weight: 400;
+  font-size: 14vw;
+  letter-spacing: 0.02em;
+  color: #6b2a10;
+  text-shadow: 0 0 2px rgba(107, 42, 16, 0.5);
+  /* perf: disabled. CRT flicker repainted full screen ~10x/sec while idle. Restore: animation: idleFlicker 6s steps(60, end) infinite; */
+}
+[data-theme="night"] .idle-date {
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  color: #3a1608;
+}
+@keyframes idleFlicker {
+  0%, 100%   { opacity: 0.95; }
+  7%, 9%     { opacity: 0.75; }
+  8%         { opacity: 1; }
+  50%        { opacity: 0.88; }
+}
 
 /* ── Responsive — 7 inch screens (800x480, 1024x600) ── */
 @media (max-height: 500px) {
@@ -1313,16 +1612,178 @@ html, body {
   .topbar { padding: 0 2px 4px; }
   .topbar-greeting { display: none; }
   .statusbar { padding: 4px 4px 0; }
-  .clock-time { font-size: 32px; }
-  .weather-temp { font-size: 30px; }
-  .sensor-value { font-size: 18px; }
+  .clock-time   { font-size: calc(32px * var(--base-scale) * var(--widget-scale)); }
+  .weather-temp { font-size: calc(30px * var(--base-scale) * var(--widget-scale)); }
+  .sensor-value { font-size: calc(18px * var(--base-scale) * var(--widget-scale)); }
 }
 
 @media (max-width: 600px) {
   .dashboard { padding: 8px 10px 6px; }
   .widget-grid { grid-template-columns: 1fr 1fr; gap: 6px; }
   .widget[data-cols="2"] { grid-column: span 2; }
-  .clock-time { font-size: 32px; }
-  .weather-temp { font-size: 30px; }
+  .clock-time   { font-size: calc(32px * var(--base-scale) * var(--widget-scale)); }
+  .weather-temp { font-size: calc(30px * var(--base-scale) * var(--widget-scale)); }
   .topbar-greeting { display: none; }
+}
+
+/* ═══════════════════════════════════════════
+   Morning Update popup
+   ═══════════════════════════════════════════ */
+.morning-overlay {
+  display: none; position: fixed; inset: 0;
+  background: rgba(0, 0, 0, 0.78);
+  /* Must sit ABOVE the idle/clock screen (z-index 10000), otherwise the
+     morning popup is buried behind the big clock when it fires at 6 AM. */
+  z-index: 10001;
+  align-items: center; justify-content: center;
+  padding: 24px;
+  animation: fadeIn 0.25s ease;
+}
+.morning-overlay.visible { display: flex; }
+
+.morning-card {
+  position: relative;
+  width: min(520px, 92vw);
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card), 0 0 44px rgba(217, 160, 48, 0.14);
+  padding: 28px 28px 24px;
+  overflow: hidden;
+  animation: morningPop 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+@keyframes morningPop {
+  from { transform: translateY(14px) scale(0.97); opacity: 0; }
+  to   { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+.morning-glow {
+  position: absolute; top: -70px; right: -70px;
+  width: 200px; height: 200px; border-radius: 50%;
+  background: var(--accent-glow);
+  filter: blur(34px); pointer-events: none;
+}
+
+.morning-header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+.morning-icon { font-size: 34px; color: var(--accent); line-height: 1; }
+.morning-title { font-size: 22px; font-weight: 600; color: var(--text-primary); }
+.morning-date { font-size: 13px; color: var(--text-secondary); margin-top: 2px; }
+
+.morning-section { margin-bottom: 18px; position: relative; }
+.morning-label {
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+  color: var(--accent); margin-bottom: 6px; font-weight: 600;
+}
+.morning-summary { font-size: 15px; line-height: 1.5; color: var(--text-primary); }
+.morning-question {
+  font-size: 15px; line-height: 1.5; color: var(--text-primary);
+  background: var(--accent-soft);
+  border-left: 2px solid var(--accent);
+  padding: 10px 12px; border-radius: 8px;
+}
+
+.morning-close {
+  margin-top: 6px; width: 100%;
+  background: var(--accent); color: #1a1205;
+  border: none; border-radius: 12px;
+  padding: 13px; font-size: 15px; font-weight: 600;
+  cursor: pointer; transition: var(--transition);
+}
+.morning-close:hover { filter: brightness(1.08); }
+.morning-close:active { transform: scale(0.98); }
+
+/* Morning question — answer buttons */
+.morning-answers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.morning-answer-btn {
+  flex: 1; min-width: 80px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-card);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: 14px; font-weight: 600;
+  cursor: pointer; transition: var(--transition);
+}
+.morning-answer-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.morning-answer-btn.chosen { background: var(--accent); color: #1a1205; border-color: var(--accent); }
+.morning-answer-btn:disabled { opacity: 0.55; cursor: default; }
+.morning-answer-thanks { width: 100%; margin-top: 8px; font-size: 13px; color: var(--accent); }
+.morning-answer-thanks.err { color: var(--coral); }
+
+/* ── Report-a-problem panel ── */
+.feedback-cats { display: flex; flex-wrap: wrap; gap: 8px; }
+.feedback-cat {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-card);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-body);
+  font-size: 13px; font-weight: 600;
+  cursor: pointer; transition: var(--transition);
+}
+.feedback-cat:hover { border-color: var(--accent); color: var(--text-primary); }
+.feedback-cat.active {
+  background: var(--accent); color: #1a1205; border-color: var(--accent);
+}
+.feedback-note {
+  width: 100%; box-sizing: border-box; resize: vertical;
+  background: rgba(255,255,255,0.04);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: 13px; padding: 8px 12px;
+  outline: none; transition: var(--transition);
+}
+.feedback-note:focus { border-color: var(--accent); }
+.feedback-note::placeholder { color: var(--text-dim); }
+.feedback-submit { margin-top: 10px; width: 100%; }
+.feedback-submit:disabled { opacity: 0.5; cursor: default; }
+.feedback-status { margin-top: 8px; font-size: 13px; min-height: 18px; }
+.feedback-status.ok  { color: var(--accent); }
+.feedback-status.err { color: var(--coral); }
+.feedback-recent { font-size: 12px; color: var(--text-secondary); }
+.feedback-recent-row {
+  padding: 8px 0; border-bottom: 1px solid var(--border-card);
+}
+.feedback-recent-row:last-child { border-bottom: none; }
+.feedback-recent-cat { font-weight: 600; color: var(--text-primary); }
+.feedback-recent-when { float: right; color: var(--text-dim); }
+.feedback-recent-note { margin-top: 3px; color: var(--text-secondary); }
+
+/* ── Toasts (transient notifications, e.g. incoming remote to-dos) ── */
+.toast-container {
+  position: fixed;
+  left: 50%; bottom: 24px;
+  transform: translateX(-50%);
+  display: flex; flex-direction: column; gap: 10px;
+  align-items: center;
+  z-index: 9999;
+  pointer-events: none;
+}
+.toast {
+  max-width: min(90vw, 460px);
+  padding: 13px 20px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-edit);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-size: 15px; font-weight: 600;
+  box-shadow: 0 12px 40px rgba(0,0,0,0.45);
+  opacity: 0; transform: translateY(16px);
+  transition: opacity 0.3s ease, transform 0.3s cubic-bezier(0.2,0.8,0.2,1);
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+
+/* Sender badge shown before a remote task's text in the Tasks widget. */
+.task-from {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.82em; font-weight: 700;
 }

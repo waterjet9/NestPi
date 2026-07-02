@@ -12,6 +12,6 @@
   "newsCount": 3,
   "navidromeUrl": "http://YOUR_NAVIDROME_IP:4533",
   "navidromeUser": "your_username",
-  "navidromePass": "your_password",
+  "navidromePass": "",
   "ollamaUrl": "http://localhost:11434"
 }

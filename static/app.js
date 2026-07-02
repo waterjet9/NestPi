@@ -14,12 +14,17 @@ const WIDGET_REGISTRY = {
   devices:  { name: 'Devices',  icon: '\u{1F4A1}', desc: 'Smart home controls',   size: 'normal' },
   news:     { name: 'News',     icon: '\u{1F4F0}', desc: 'Live headlines',        size: 'tall'   },
   calendar: { name: 'Calendar', icon: '\u{1F4C5}', desc: 'Today\'s events',      size: 'normal' },
-  tasks:    { name: 'Tasks',    icon: '\u2705',     desc: 'To-do list',            size: 'normal' },
+  tasks:    { name: 'Tasks',    icon: '\u2705',     desc: 'To-do list',            size: 'large'  },
   voice:    { name: 'Voice',    icon: '\u{1F3A4}', desc: 'Voice assistant',        size: 'normal' },
   streak:   { name: 'Streak',   icon: '\u{1F525}', desc: 'Daily counter',           size: 'normal' },
-  epic:     { name: 'Epic Free', icon: '\u{1F3AE}', desc: 'Free games this week',  size: 'wide'   },
+  games:    { name: 'Free Games', icon: '\u{1F3AE}', desc: 'Free on Epic & Steam',  size: 'wide'   },
   quote:    { name: 'Quote',     icon: '\u{1F4AC}', desc: 'Daily inspiration',      size: 'wide'   },
 };
+
+// ── Shared date + DOM helpers (used by the clock / weather / sensor widgets) ──
+const DAY_NAMES = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
 
 // ── State ──
 let layout = [];
@@ -38,7 +43,23 @@ async function api(path, options = {}) {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   });
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => resp.statusText);
+    throw new Error(`API ${path} → HTTP ${resp.status}: ${text}`);
+  }
   return resp.json();
+}
+
+// Single-flight retry scheduler: if a fetch returns unhealthy data (e.g. the Pi
+// booted before the network was up), re-run it on a short cadence until fresh
+// data arrives. Only one retry per key is ever queued.
+const _retryTimers = {};
+function scheduleRetry(key, fn, ms = 30000) {
+  if (_retryTimers[key]) return;
+  _retryTimers[key] = setTimeout(() => {
+    delete _retryTimers[key];
+    try { fn(); } catch (e) { console.error('[retry]', key, e); }
+  }, ms);
 }
 
 // ═══════════════════════════════════════════
@@ -52,18 +73,41 @@ function sizeToColsRows(size) {
   return { cols: 1, rows: 1 };
 }
 
+// The old separate 'epic' and 'steam' widgets were merged into one 'games'
+// widget. Migrate any saved layout that still references them: rewrite to
+// 'games' and dedupe (a layout with both collapses to a single slot).
+const WIDGET_ALIASES = { epic: 'games', steam: 'games' };
+
 function normalizeLayout(raw) {
-  return raw.map(item => {
+  const seen = new Set();
+  const out = [];
+  raw.forEach(item => {
+    let norm;
     if (typeof item === 'string') {
-      const reg = WIDGET_REGISTRY[item];
+      const id = WIDGET_ALIASES[item] || item;
+      const reg = WIDGET_REGISTRY[id];
       const d = sizeToColsRows(reg?.size || 'normal');
-      return { id: item, cols: d.cols, rows: d.rows };
+      norm = { id, cols: d.cols, rows: d.rows };
+    } else {
+      const id = WIDGET_ALIASES[item.id] || item.id;
+      norm = { id, cols: item.cols || 1, rows: item.rows || 1 };
+      if (item.replaceWith) norm.replaceWith = item.replaceWith;
     }
-    return { id: item.id, cols: item.cols || 1, rows: item.rows || 1 };
-  }).filter(item => WIDGET_REGISTRY[item.id]);
+    if (!WIDGET_REGISTRY[norm.id] || seen.has(norm.id)) return;
+    seen.add(norm.id);
+    out.push(norm);
+  });
+  return out;
 }
 
 async function loadLayout() {
+  // Use server-embedded data if available (avoids fetch issues in PyWebView)
+  if (window.__NESTPI_INIT__?.layout) {
+    const raw = window.__NESTPI_INIT__.layout;
+    delete window.__NESTPI_INIT__.layout;
+    layout = normalizeLayout(Array.isArray(raw) && raw.length ? raw : Object.keys(WIDGET_REGISTRY));
+    return;
+  }
   try {
     const raw = await api('layout');
     layout = normalizeLayout(Array.isArray(raw) && raw.length ? raw : Object.keys(WIDGET_REGISTRY));
@@ -84,6 +128,13 @@ async function saveLayout() {
 // ═══════════════════════════════════════════
 
 async function loadSettings() {
+  // Use server-embedded data if available (avoids fetch issues in PyWebView)
+  if (window.__NESTPI_INIT__?.settings) {
+    settings = window.__NESTPI_INIT__.settings;
+    delete window.__NESTPI_INIT__.settings;
+    applySettings(settings);
+    return;
+  }
   try {
     settings = await api('settings');
     applySettings(settings);
@@ -133,7 +184,7 @@ function applySettings(s) {
 
   // Non-color settings — always apply
   if (s.borderRadius != null) root.style.setProperty('--radius-lg', s.borderRadius + 'px');
-  if (s.fontSize != null)     root.style.setProperty('--base-font-size', s.fontSize + 'px');
+  if (s.fontSize != null)     root.style.setProperty('--base-scale', (s.fontSize / 14).toFixed(3));
 
   if (s.backgroundImage) {
     document.body.style.backgroundImage = `url('${s.backgroundImage}')`;
@@ -345,7 +396,7 @@ function renderSettingsPanel() {
   document.getElementById('settingsCard').addEventListener('input', updateCardPreview);
   document.getElementById('settingsOpacity').addEventListener('input', updateCardPreview);
   document.getElementById('settingsFont').addEventListener('input', e => {
-    document.documentElement.style.setProperty('--base-font-size', e.target.value + 'px');
+    document.documentElement.style.setProperty('--base-scale', (parseInt(e.target.value) / 14).toFixed(3));
   });
   document.getElementById('settingsRadius').addEventListener('input', e => {
     document.documentElement.style.setProperty('--radius-lg', e.target.value + 'px');
@@ -514,6 +565,93 @@ function renderSettingsPanel() {
   });
 }
 
+// ── Report-a-problem panel ──
+// Multiple-choice "what's broken" + optional note, saved to data/feedback.json
+// (local-only). A read-only recent list lets you review reports on-device.
+const FEEDBACK_CATEGORIES = [
+  'Weather', 'News', 'Music', 'Free Games',
+  'Tasks', 'Sensors / Devices', 'Clock / Calendar',
+  'Layout / display glitch', "App won't update / reload", 'Something else',
+];
+
+function renderFeedbackPanel() {
+  const body = document.getElementById('feedbackBody');
+  if (!body) return;
+
+  body.innerHTML = `
+    <div class="settings-section">
+      <div class="settings-section-title">What's broken?</div>
+      <div class="feedback-cats" id="feedbackCats">
+        ${FEEDBACK_CATEGORIES.map(c =>
+          `<button type="button" class="feedback-cat" data-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`
+        ).join('')}
+      </div>
+    </div>
+    <div class="settings-section">
+      <div class="settings-section-title">Details (optional)</div>
+      <textarea class="feedback-note" id="feedbackNote" rows="3"
+        placeholder="What were you doing? What went wrong?"></textarea>
+      <button class="settings-reset-btn feedback-submit" id="feedbackSubmit" disabled>Send report</button>
+      <div class="feedback-status" id="feedbackStatus"></div>
+    </div>
+    <div class="settings-section">
+      <div class="settings-section-title">Recent reports</div>
+      <div class="feedback-recent" id="feedbackRecent">Loading…</div>
+    </div>
+  `;
+
+  let selected = null;
+  const submitBtn = document.getElementById('feedbackSubmit');
+  body.querySelectorAll('.feedback-cat').forEach(btn => {
+    btn.addEventListener('click', () => {
+      body.querySelectorAll('.feedback-cat').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      selected = btn.dataset.cat;
+      submitBtn.disabled = false;
+    });
+  });
+
+  submitBtn.addEventListener('click', async () => {
+    if (!selected) return;
+    submitBtn.disabled = true;
+    const status = document.getElementById('feedbackStatus');
+    try {
+      await api('feedback', {
+        method: 'POST',
+        body: JSON.stringify({ category: selected, note: document.getElementById('feedbackNote').value.trim() }),
+      });
+      status.textContent = '✔ Thanks — report saved.';
+      status.className = 'feedback-status ok';
+      setTimeout(() => document.getElementById('feedbackOverlay')?.classList.remove('visible'), 1200);
+    } catch (e) {
+      console.error('[feedback]', e);
+      status.textContent = 'Could not save — try again.';
+      status.className = 'feedback-status err';
+      submitBtn.disabled = false;
+    }
+  });
+
+  // Populate the recent-reports list (read-only, newest first).
+  (async () => {
+    const recent = document.getElementById('feedbackRecent');
+    try {
+      const items = await api('feedback');
+      if (!recent) return;
+      if (!items.length) { recent.textContent = 'No reports yet.'; return; }
+      recent.innerHTML = items.slice(-8).reverse().map(r => {
+        const when = r.ts ? new Date(r.ts).toLocaleString() : '';
+        return `<div class="feedback-recent-row">
+          <span class="feedback-recent-cat">${escapeHtml(r.category || '—')}</span>
+          <span class="feedback-recent-when">${escapeHtml(when)}</span>
+          ${r.note ? `<div class="feedback-recent-note">${escapeHtml(r.note)}</div>` : ''}
+        </div>`;
+      }).join('');
+    } catch (e) {
+      if (recent) recent.textContent = 'Could not load reports.';
+    }
+  })();
+}
+
 function updateCardPreview() {
   const hex = document.getElementById('settingsCard').value.replace('#', '');
   const r = parseInt(hex.substring(0,2), 16);
@@ -536,6 +674,13 @@ const SIZE_PRESETS = [
 
 function renderDashboard() {
   const grid = document.getElementById('widgetGrid');
+
+  // Tear down music audio if the music widget was just removed
+  if (musicAudio && !layout.some(it => it.id === 'music')) {
+    try { musicAudio.pause(); musicAudio.src = ''; } catch (_) {}
+    musicAudio = null;
+  }
+
   grid.innerHTML = '';
 
   layout.forEach((item, index) => {
@@ -588,7 +733,7 @@ function renderDashboard() {
         e.stopPropagation();
         const idx = layout.findIndex(l => l.id === widgetId);
         if (idx !== -1) {
-          layout[idx] = { id: widgetId, cols: sz.cols, rows: sz.rows };
+          layout[idx] = { ...layout[idx], cols: sz.cols, rows: sz.rows };
           saveLayout();
           renderDashboard();
         }
@@ -596,6 +741,38 @@ function renderDashboard() {
       sizeBar.appendChild(btn);
     });
     el.appendChild(sizeBar);
+
+    // Replace-with picker (edit mode, freebie widgets only): once everything's
+    // claimed, hand this slot to the chosen widget. See fetchFreebies().
+    if (REPLACEABLE_WIDGETS.includes(widgetId)) {
+      const repBar = document.createElement('div');
+      repBar.className = 'widget-replace-bar';
+      const sel = document.createElement('select');
+      sel.className = 'widget-replace-select';
+      sel.title = 'When all games are claimed, show this instead';
+      // Exclude self and the other freebie widget — a freebie can't host another
+      // freebie because each re-renders into its own fixed slot id.
+      const opts = ['<option value="">When claimed: stay</option>'].concat(
+        Object.keys(WIDGET_REGISTRY)
+          .filter(id => !REPLACEABLE_WIDGETS.includes(id))
+          .map(id => `<option value="${id}"${item.replaceWith === id ? ' selected' : ''}>When claimed: ${WIDGET_REGISTRY[id].name}</option>`)
+      );
+      sel.innerHTML = opts.join('');
+      sel.addEventListener('click', (e) => e.stopPropagation());
+      sel.addEventListener('change', (e) => {
+        e.stopPropagation();
+        const idx = layout.findIndex(l => l.id === widgetId);
+        if (idx === -1) return;
+        const next = { ...layout[idx] };
+        if (sel.value) next.replaceWith = sel.value;
+        else delete next.replaceWith;
+        layout[idx] = next;
+        saveLayout();
+        renderDashboard();
+      });
+      repBar.appendChild(sel);
+      el.appendChild(repBar);
+    }
 
     // Drag events
     el.addEventListener('dragstart', handleDragStart);
@@ -616,33 +793,112 @@ function renderDashboard() {
   // Render each widget's content
   renderAllWidgets();
   startUpdates();
+  setupAutoresize();
+}
+
+// ═══════════════════════════════════════════
+//  Autoresize — widgets scale their content with their size
+// ═══════════════════════════════════════════
+//
+// A ResizeObserver watches each widget and writes --widget-scale onto it
+// based on sqrt(area / baseArea). CSS uses this (together with --base-scale
+// from the user's font-size setting) to scale hero text and icons.
+
+const AUTORESIZE_BASE_W = 180;
+const AUTORESIZE_BASE_H = 130;
+const AUTORESIZE_MIN = 0.85;
+const AUTORESIZE_MAX = 2.6;
+
+let _resizeObserver = null;
+let _resizeRafId = 0;
+const _pendingScales = new Map(); // element → scale string
+
+function _flushResizeScales() {
+  _resizeRafId = 0;
+  _pendingScales.forEach((scale, el) => {
+    if (el.dataset.widgetScale !== scale) {
+      el.dataset.widgetScale = scale;
+      el.style.setProperty('--widget-scale', scale);
+    }
+  });
+  _pendingScales.clear();
+}
+
+function setupAutoresize() {
+  if (typeof ResizeObserver === 'undefined') return;
+  if (_resizeObserver) _resizeObserver.disconnect();
+
+  _resizeObserver = new ResizeObserver(entries => {
+    for (const entry of entries) {
+      const { width, height } = entry.contentRect;
+      if (width <= 0 || height <= 0) continue;
+      const ratio = (width * height) / (AUTORESIZE_BASE_W * AUTORESIZE_BASE_H);
+      let scale = Math.sqrt(ratio);
+      if (scale < AUTORESIZE_MIN) scale = AUTORESIZE_MIN;
+      if (scale > AUTORESIZE_MAX) scale = AUTORESIZE_MAX;
+      _pendingScales.set(entry.target, scale.toFixed(3));
+    }
+    // Defer the style write to the next frame so we don't mutate layout inside
+    // the observer callback (that causes "ResizeObserver loop" warnings).
+    if (!_resizeRafId) _resizeRafId = requestAnimationFrame(_flushResizeScales);
+  });
+
+  document.querySelectorAll('.widget').forEach(el => _resizeObserver.observe(el));
 }
 
 // ═══════════════════════════════════════════
 //  Widget Renderers
 // ═══════════════════════════════════════════
 
+// Render a single widget's content into a body container by its registry id.
+// Shared by renderAllWidgets() and the "replace-with" path (Feature 2), which
+// needs to render a different widget into a slot (e.g. Free Games → Quote when
+// all games are claimed).
+function renderWidgetById(id, body) {
+  if (!body) return;
+  switch (id) {
+    case 'clock':        renderClock(body); break;
+    case 'weather':      renderWeather(body); break;
+    case 'clockweather': renderClockWeather(body); break;
+    case 'music':    renderMusic(body); break;
+    case 'sensors':  renderSensors(body); break;
+    case 'devices':  renderDevices(body); break;
+    case 'news':     renderNews(body); break;
+    case 'calendar': renderCalendar(body); break;
+    case 'tasks':    renderTasks(body); break;
+    case 'voice':    renderVoice(body); break;
+    case 'streak':   renderStreak(body); break;
+    case 'games':    renderGames(body); break;
+    case 'quote':    renderQuote(body); break;
+  }
+}
+
 function renderAllWidgets() {
   layout.forEach(item => {
-    const id = item.id;
-    const body = document.getElementById(`widget-body-${id}`);
-    if (!body) return;
-    switch (id) {
-      case 'clock':        renderClock(body); break;
-      case 'weather':      renderWeather(body); break;
-      case 'clockweather': renderClockWeather(body); break;
-      case 'music':    renderMusic(body); break;
-      case 'sensors':  renderSensors(body); break;
-      case 'devices':  renderDevices(body); break;
-      case 'news':     renderNews(body); break;
-      case 'calendar': renderCalendar(body); break;
-      case 'tasks':    renderTasks(body); break;
-      case 'voice':    renderVoice(body); break;
-      case 'streak':   renderStreak(body); break;
-      case 'epic':     renderEpic(body); break;
-      case 'quote':    renderQuote(body); break;
-    }
+    renderWidgetById(item.id, document.getElementById(`widget-body-${item.id}`));
   });
+}
+
+// ── Replace-with (Feature 2) ──
+// The Free Games widget can be configured in edit mode to hand its slot over to
+// another widget once every current game is claimed. It keeps polling; when new
+// unclaimed games appear it takes the slot back automatically.
+const REPLACEABLE_WIDGETS = ['games'];
+
+function getReplaceWith(widgetId) {
+  const item = layout.find(it => it.id === widgetId);
+  const rw = item && item.replaceWith;
+  if (rw && rw !== widgetId && WIDGET_REGISTRY[rw]) return rw;
+  return null;
+}
+
+// If a replacement is configured for this slot, render it into `body` and
+// return true; otherwise return false so the caller renders its own content.
+function maybeRenderReplacement(widgetId, body) {
+  const rw = getReplaceWith(widgetId);
+  if (!rw || !body) return false;
+  renderWidgetById(rw, body);
+  return true;
 }
 
 // ── Clock ──
@@ -668,9 +924,7 @@ function updateClock() {
     timeEl.innerHTML = `${h12}:${m}<span class="clock-seconds">${s}</span><span class="clock-period">${period}</span>`;
   }
   if (dateEl) {
-    const days = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-    const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-    dateEl.textContent = `${days[now.getDay()]}, ${months[now.getMonth()]} ${now.getDate()}`;
+    dateEl.textContent = `${DAY_NAMES[now.getDay()]}, ${MONTH_NAMES[now.getMonth()]} ${now.getDate()}`;
   }
 }
 
@@ -694,12 +948,15 @@ function renderWeather(container) {
   fetchWeather();
 }
 
+function _weatherLooksUnhealthy(data) {
+  return !data || data.temp === '--' || data.description === 'Unavailable';
+}
+
 async function fetchWeather() {
   try {
     const data = await api('weather');
     const unit = settings.tempUnit === 'C' ? '°C' : '°F';
     const spd  = settings.tempUnit === 'C' ? 'km/h' : 'mph';
-    const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
     set('weatherIcon', data.icon);
     set('weatherTemp', `${data.temp}<sup>${unit}</sup>`);
     set('weatherDesc', data.description);
@@ -707,8 +964,10 @@ async function fetchWeather() {
     set('weatherWind', data.wind);
     set('weatherSpeedUnit', spd);
     set('weatherSunset', data.sunset);
+    if (_weatherLooksUnhealthy(data)) scheduleRetry('weather', fetchWeather, 30000);
   } catch (e) {
     console.error('[Weather]', e);
+    scheduleRetry('weather', fetchWeather, 30000);
   }
 }
 
@@ -723,36 +982,34 @@ function renderClockWeather(container) {
   if (compact) {
     container.innerHTML = `
       <div class="cw-stack">
-        <div class="cw-stack-top">
-          <div class="clock-time cw-sm-time" id="cwTime">--:--</div>
-          <div class="cw-stack-weather">
-            <span class="weather-icon cw-sm-icon" id="cwIcon">...</span>
-            <span class="weather-temp cw-sm-temp" id="cwTemp">--<sup>${unit}</sup></span>
-          </div>
+        <div class="cw-weather-top">
+          <span class="weather-icon cw-sm-icon" id="cwIcon">...</span>
+          <span class="weather-temp cw-sm-temp" id="cwTemp">--<sup>${unit}</sup></span>
+          <span class="weather-desc cw-sm-desc" id="cwDesc"></span>
         </div>
-        <div class="clock-date" id="cwDate">Loading...</div>
-        <div class="weather-desc" id="cwDesc" style="font-size:11px;margin-top:4px;"></div>
+        <div class="clock-time cw-sm-time" id="cwTime">--:--</div>
+        <div class="clock-date cw-sm-date" id="cwDate">Loading...</div>
       </div>
     `;
   } else {
     container.innerHTML = `
-      <div class="cw-layout">
-        <div class="cw-left">
-          <div class="clock-time" id="cwTime">--:--</div>
-          <div class="clock-date" id="cwDate">Loading...</div>
-        </div>
-        <div class="cw-divider"></div>
-        <div class="cw-right">
+      <div class="cw-stacked">
+        <div class="cw-stacked-weather">
           <div class="cw-top">
             <div class="weather-icon" id="cwIcon">...</div>
             <div class="weather-temp" id="cwTemp">--<sup>${unit}</sup></div>
+            <div class="weather-desc" id="cwDesc">Loading...</div>
           </div>
-          <div class="weather-desc" id="cwDesc">Loading...</div>
           <div class="weather-details">
             <div class="weather-detail">💧 <span id="cwHumidity">--</span>%</div>
             <div class="weather-detail">💨 <span id="cwWind">--</span> <span id="cwSpeedUnit">${spd}</span></div>
             <div class="weather-detail">🌅 <span id="cwSunset">--</span></div>
           </div>
+        </div>
+        <div class="cw-stacked-divider"></div>
+        <div class="cw-stacked-clock">
+          <div class="clock-time" id="cwTime">--:--</div>
+          <div class="clock-date" id="cwDate">Loading...</div>
         </div>
       </div>
     `;
@@ -772,9 +1029,7 @@ function updateClockWeather() {
   const dateEl = document.getElementById('cwDate');
   if (timeEl) timeEl.innerHTML = `${h12}:${m}<span class="clock-seconds">${s}</span><span class="clock-period">${period}</span>`;
   if (dateEl) {
-    const days = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-    const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-    dateEl.textContent = `${days[now.getDay()]}, ${months[now.getMonth()]} ${now.getDate()}`;
+    dateEl.textContent = `${DAY_NAMES[now.getDay()]}, ${MONTH_NAMES[now.getMonth()]} ${now.getDate()}`;
   }
 }
 
@@ -783,7 +1038,6 @@ async function fetchClockWeather() {
     const data = await api('weather');
     const unit = settings.tempUnit === 'C' ? '°C' : '°F';
     const spd  = settings.tempUnit === 'C' ? 'km/h' : 'mph';
-    const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
     set('cwIcon', data.icon);
     set('cwTemp', `${data.temp}<sup>${unit}</sup>`);
     set('cwDesc', data.description);
@@ -791,8 +1045,10 @@ async function fetchClockWeather() {
     set('cwWind', data.wind);
     set('cwSpeedUnit', spd);
     set('cwSunset', data.sunset);
+    if (_weatherLooksUnhealthy(data)) scheduleRetry('clockweather', fetchClockWeather, 30000);
   } catch (e) {
     console.error('[ClockWeather]', e);
+    scheduleRetry('clockweather', fetchClockWeather, 30000);
   }
 }
 
@@ -959,7 +1215,10 @@ function renderSensors(container) {
       </div>
       <div class="sensor-row">
         <span class="sensor-row-label">Humidity</span>
-        <span class="sensor-row-val humid-val" id="sensorHumid">--<span class="sensor-unit">%</span></span>
+        <span class="sensor-row-valgroup">
+          <span class="sensor-humid-trend" id="sensorHumidTrend"></span>
+          <span class="sensor-row-val humid-val" id="sensorHumid">--<span class="sensor-unit">%</span></span>
+        </span>
       </div>
       <div class="sensor-row">
         <span class="sensor-row-label">Pressure</span>
@@ -981,15 +1240,12 @@ async function fetchSensors() {
     const useFahrenheit = settings.tempUnit === 'F';
     const unit = useFahrenheit ? '°F' : '°C';
 
-    const set = (id, html) => {
-      const el = document.getElementById(id);
-      if (el) el.innerHTML = html;
-    };
-
     if (data.error) {
       set('sensorStatus', '⚠ Sensor offline');
+      document.getElementById('sensorStatus')?.classList.add('offline');
       return;
     }
+    document.getElementById('sensorStatus')?.classList.remove('offline');
 
     const mainTemp  = useFahrenheit ? data.temperature_f : data.temperature;
     const altTemp   = useFahrenheit ? data.temperature   : data.temperature_f;
@@ -1061,7 +1317,6 @@ async function fetchDevices(container) {
           <div class="device-top-row">
             <div class="device-icon ${d.on ? 'on' : 'off'}">${d.icon}</div>
             <div class="device-name">${escapeHtml(d.name)}</div>
-            <div class="device-status" id="deviceStatus${d.id}">${d.status}</div>
             <div class="toggle ${d.on ? 'on' : ''}" data-device-id="${d.id}"></div>
           </div>
           ${isKasa ? `
@@ -1090,7 +1345,6 @@ async function fetchDevices(container) {
         toggle.classList.toggle('on', isOn);
         const row = toggle.closest('.device-row');
         row.querySelector('.device-icon').className = `device-icon ${isOn ? 'on' : 'off'}`;
-        row.querySelector(`#deviceStatus${id}`).textContent = isOn ? 'On' : 'Off';
         await api(`devices/${id}`, { method: 'PATCH', body: JSON.stringify({ on: isOn }) });
       });
     });
@@ -1132,6 +1386,45 @@ async function fetchDevices(container) {
 
 // ── News (real headlines from Flask/RSS) ──
 
+function newsTopicTag(headline) {
+  const h = headline.toLowerCase();
+  const tags = [
+    ['AI',        /\b(ai|artificial intelligence|machine learning|llm|gpt|chatgpt|openai|gemini|claude|deepmind|neural network|diffusion model)\b/],
+    ['Security',  /\b(hack|breach|vulnerab|exploit|malware|ransomware|phishing|cyber|spyware|data leak|surveillance|cve)\b/],
+    ['Space',     /\b(spacex|nasa|space|rocket|satellite|mars|moon|orbit|asteroid|telescope|astronaut)\b/],
+    ['Gaming',    /\b(game|gaming|playstation|xbox|nintendo|steam valve|esport)\b/],
+    ['Hardware',  /\b(chip|gpu|cpu|semiconductor|intel|amd|nvidia|qualcomm|processor|hardware)\b/],
+    ['EV',        /\b(electric vehicle|tesla|autonomous|self.driving|waymo|\bev\b)\b/],
+    ['Crypto',    /\b(crypto|bitcoin|ethereum|blockchain|nft|web3|defi)\b/],
+    ['Health',    /\b(health|medical|cancer|vaccine|drug|fda|hospital|clinical)\b/],
+    ['Climate',   /\b(climate|solar energy|wind energy|carbon|emission|renewable|fossil fuel)\b/],
+    ['Apple',     /\b(apple|iphone|ipad|\bmac\b|ios|macos|vision pro|airpods|siri)\b/],
+    ['Google',    /\b(google|android|pixel phone|chrome|youtube|alphabet)\b/],
+    ['Meta',      /\b(meta|facebook|instagram|whatsapp|threads|oculus)\b/],
+    ['Microsoft', /\b(microsoft|windows|azure|copilot|bing|office 365|github)\b/],
+    ['Dev',       /\b(open.?source|linux|developer|programming|python|javascript|rust lang|software engineer)\b/],
+    ['Business',  /\b(startup|ipo|acquisition|merger|funding round|layoff|valuation|revenue|profit margin)\b/],
+  ];
+  for (const [label, re] of tags) {
+    if (re.test(h)) return label;
+  }
+  return null;
+}
+
+function newsAge(published) {
+  if (!published) return '';
+  const d = new Date(published);
+  if (isNaN(d)) return '';
+  const mins = Math.round((Date.now() - d) / 60000);
+  if (mins < 2) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.round(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
 function renderNews(container) {
   container.innerHTML = '<div class="news-list"><div class="news-loading">Fetching headlines...</div></div>';
   fetchNews(container);
@@ -1142,21 +1435,33 @@ async function fetchNews(container) {
     const articles = await api('news');
     const list = container.querySelector('.news-list');
     if (!articles || articles.length === 0) {
-      list.innerHTML = '<div class="news-loading">No headlines available</div>';
+      if (list) list.innerHTML = '<div class="news-loading">No headlines yet — retrying…</div>';
+      scheduleRetry('news', () => {
+        const body = document.getElementById('widget-body-news');
+        if (body) fetchNews(body);
+      }, 30000);
       return;
     }
     const count = settings.newsCount || 3;
-    list.innerHTML = articles.slice(0, count).map(a => `
+    list.innerHTML = articles.slice(0, count).map(a => {
+      const age = newsAge(a.published);
+      const tag = newsTopicTag(a.headline);
+      return `
       <div class="news-item">
         <div class="news-badge"></div>
         <div class="news-content">
           <div class="news-headline">${escapeHtml(a.headline)}</div>
-          <div class="news-source">${escapeHtml(a.source)}</div>
+          <div class="news-source">${tag ? `<span class="news-tag">${tag}</span>` : ''}${escapeHtml(a.source)}${age ? ` <span class="news-age">· ${age}</span>` : ''}</div>
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   } catch (e) {
     console.error('[News]', e);
+    scheduleRetry('news', () => {
+      const body = document.getElementById('widget-body-news');
+      if (body) fetchNews(body);
+    }, 30000);
   }
 }
 
@@ -1220,9 +1525,9 @@ async function fetchTasks() {
     }
 
     list.innerHTML = tasks.map(t => `
-      <div class="task-item" data-task-id="${t.id}">
+      <div class="task-item" data-task-id="${t.id}" style="border-left-color:${t.color}">
         <div class="task-check ${t.done ? 'done' : ''}" data-task-id="${t.id}">${t.done ? '\u2713' : ''}</div>
-        <div class="task-text ${t.done ? 'done' : ''}">${escapeHtml(t.text)}</div>
+        <div class="task-text ${t.done ? 'done' : ''}">${t.from ? `<span class="task-from">${escapeHtml(t.from)}</span>` : ''}${escapeHtml(t.text)}</div>
         ${t.daily ? '<span class="task-daily-badge" title="Resets daily">🔁</span>' : ''}
         <div class="task-priority" style="background:${t.color}"></div>
         <button class="task-delete" data-task-id="${t.id}">&times;</button>
@@ -1236,6 +1541,10 @@ async function fetchTasks() {
         const isDone = !check.classList.contains('done');
         check.classList.toggle('done', isDone);
         check.textContent = isDone ? '\u2713' : '';
+        if (isDone) {
+          check.classList.add('check-pop');
+          check.addEventListener('animationend', () => check.classList.remove('check-pop'), { once: true });
+        }
         const textEl = check.parentElement.querySelector('.task-text');
         if (textEl) textEl.classList.toggle('done', isDone);
         api(`tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ done: isDone }) });
@@ -1248,9 +1557,10 @@ async function fetchTasks() {
         const id = parseInt(btn.dataset.taskId);
         const item = btn.closest('.task-item');
         if (item) {
+          item.style.transition = 'opacity 0.18s ease, transform 0.18s ease';
           item.style.opacity = '0';
-          item.style.transition = 'opacity 0.2s';
-          setTimeout(() => item.remove(), 200);
+          item.style.transform = 'translateX(10px)';
+          setTimeout(() => item.remove(), 210);
         }
         api(`tasks/${id}`, { method: 'DELETE' });
       });
@@ -1282,6 +1592,53 @@ async function addTask() {
     toggleBtn.classList.remove('active');
   }
   fetchTasks();
+}
+
+// ── Toasts + incoming remote to-dos ──
+
+// Lightweight transient notification. Stacks; auto-dismisses after ~6s.
+function showToast(message) {
+  let container = document.getElementById('toastContainer');
+  if (!container) {
+    container = document.createElement('div');
+    container.id = 'toastContainer';
+    container.className = 'toast-container';
+    document.body.appendChild(container);
+  }
+  const toast = document.createElement('div');
+  toast.className = 'toast';
+  toast.innerHTML = message;
+  container.appendChild(toast);
+  // trigger the slide/fade-in on next frame
+  requestAnimationFrame(() => toast.classList.add('show'));
+  setTimeout(() => {
+    toast.classList.remove('show');
+    toast.addEventListener('transitionend', () => toast.remove(), { once: true });
+  }, 6000);
+}
+
+// Poll the task list and toast any new remote (LAN-submitted) tasks. We baseline
+// on the first run so existing tasks never toast, and because _lastTaskId is
+// module-level it survives layout re-renders (no re-toast) while a full page
+// reload re-baselines (so old tasks never re-toast either) — no server "seen"
+// state needed.
+let _lastTaskId = null;
+async function pollIncomingTasks() {
+  try {
+    const tasks = await api('tasks');
+    const maxId = tasks.reduce((m, t) => Math.max(m, t.id), 0);
+    if (_lastTaskId === null) { _lastTaskId = maxId; return; }
+    tasks.filter(t => t.remote && t.id > _lastTaskId).forEach(t => {
+      const who = t.from ? ` from ${escapeHtml(t.from)}` : '';
+      showToast(`📝 New task${who}: ${escapeHtml(t.text)}`);
+    });
+    if (maxId > _lastTaskId) {
+      _lastTaskId = maxId;
+      if (hasWidget('tasks')) fetchTasks();   // refresh the widget so it appears
+    }
+  } catch (e) {
+    // server might be restarting — try again on the next tick
+  }
 }
 
 // ── Streak Counter ──
@@ -1348,10 +1705,10 @@ function renderQuote(container) {
   `;
   document.getElementById('quoteRefreshBtn').addEventListener('click', async () => {
     const btn = document.getElementById('quoteRefreshBtn');
-    btn.style.opacity = '0.4';
+    btn.classList.add('refreshing');
     await api('quote/refresh', { method: 'POST', body: '{}' });
     await loadQuoteData();
-    btn.style.opacity = '';
+    btn.classList.remove('refreshing');
   });
   loadQuoteData();
 }
@@ -1361,44 +1718,97 @@ async function loadQuoteData() {
     const data = await api('quote');
     const textEl   = document.getElementById('quoteText');
     const authorEl = document.getElementById('quoteAuthor');
-    if (textEl)   textEl.textContent   = `"${data.content}"`;
+    if (textEl) {
+      textEl.classList.remove('quote-animate-in');
+      void textEl.offsetWidth; // force reflow so animation re-triggers
+      textEl.textContent = `"${data.content}"`;
+      textEl.classList.add('quote-animate-in');
+    }
     if (authorEl) authorEl.textContent = `— ${data.author}`;
+    fitQuoteText();
   } catch (e) {
     console.error('[Quote]', e);
   }
 }
 
-// ── Epic Games Free Games ──
-
-function renderEpic(container) {
-  container.innerHTML = '<div class="epic-list" id="epicList"><div class="news-loading">Checking Epic Store...</div></div>';
-  fetchEpicGames();
+function fitQuoteText() {
+  const body   = document.querySelector('.quote-body');
+  const textEl = document.getElementById('quoteText');
+  if (!body || !textEl) return;
+  textEl.style.fontSize = '';
+  let size = parseFloat(getComputedStyle(textEl).fontSize);
+  const min = 9;
+  while (body.scrollHeight > body.clientHeight && size > min) {
+    size -= 0.5;
+    textEl.style.fontSize = size + 'px';
+  }
 }
 
-function isEpicCompact() {
-  const widget = document.getElementById('epicList')?.closest('.widget');
-  return widget && widget.dataset.cols === '1';
+// ── Free Games (Epic + Steam, one widget) ──
+// One renderer drives the combined widget. /api/games merges both stores and
+// tags each game with `store` so the card shows an Epic/Steam badge; a single
+// "Got them" button claims everything via /api/games/claim.
+const GAMES_KIND = { id: 'games', api: 'games', label: 'Epic & Steam' };
+
+function renderGames(container) {
+  container.innerHTML = '<div class="epic-list" id="gamesList"><div class="news-loading">Checking Epic & Steam...</div></div>';
+  fetchFreebies(GAMES_KIND);
 }
 
-async function fetchEpicGames() {
+// Thin wrapper so the polling/retry call sites keep working.
+function fetchGames() { return fetchFreebies(GAMES_KIND); }
+
+async function fetchFreebies(kind) {
+  const body = document.getElementById(`widget-body-${kind.id}`);
+  if (!body) return;
   try {
-    const games = await api('epic');
-    const list = document.getElementById('epicList');
-    if (!list) return;
+    const games = await api(kind.api);
+    const allClaimed = games.length > 0 && games.every(g => g.claimed);
+
+    // Everything claimed + a replacement configured → hand the slot over. The
+    // hourly poll keeps running; a future fetch with new unclaimed games falls
+    // through to the list render below and reclaims the slot.
+    if (allClaimed && maybeRenderReplacement(kind.id, body)) return;
+
+    // Ensure our list container exists (a prior poll may have rendered a
+    // replacement into the body, wiping it).
+    let list = document.getElementById(`${kind.id}List`);
+    if (!list) {
+      body.innerHTML = `<div class="epic-list" id="${kind.id}List"></div>`;
+      list = document.getElementById(`${kind.id}List`);
+    }
 
     if (!games.length) {
-      list.innerHTML = '<div class="news-loading">No free games right now</div>';
+      // Empty list can mean either "no freebies right now" or "network wasn't
+      // ready at boot". Retry on a short cadence; the hourly refresh backs it up.
+      list.innerHTML = `<div class="news-loading">Checking ${kind.label}…</div>`;
+      scheduleRetry(kind.id, () => fetchFreebies(kind), 60000);
       return;
     }
 
-    const compact = isEpicCompact();
-    const allClaimed = games.every(g => g.claimed);
+    // Only ever show games the user hasn't claimed yet \u2014 once claimed, a game
+    // drops out of the list. (allClaimed with a replacement configured was
+    // already handled above; this covers allClaimed with no replacement.)
+    const unclaimed = games.filter(g => !g.claimed);
+    if (!unclaimed.length) {
+      list.className = 'epic-list';
+      list.innerHTML = `<div class="news-loading">All claimed \u2014 check back soon \u{1F3AE}</div>`;
+      return;
+    }
 
-    list.innerHTML = games.map(g => {
+    // Go compact (no thumbnails, vertical-scroll rows) when the widget is a
+    // single column OR there are enough games that image cards would overflow.
+    const compact = body.closest('.widget')?.dataset.cols === '1' || unclaimed.length >= 3;
+    list.className = 'epic-list' + (compact ? ' epic-list-compact' : '');
+
+    list.innerHTML = unclaimed.map(g => {
       const end = g.endDate ? new Date(g.endDate) : null;
       const daysLeft = end ? Math.max(0, Math.ceil((end - Date.now()) / 86400000)) : null;
       const timeLeft = daysLeft !== null ? `${daysLeft}d left` : '';
       const orig = g.originalPrice && g.originalPrice !== '0' ? g.originalPrice : '';
+      const store = g.store
+        ? `<span class="epic-store-badge epic-store-${g.store.toLowerCase()}">${escapeHtml(g.store)}</span>`
+        : '';
       return `
         <div class="epic-card ${compact ? 'epic-compact' : ''}">
           ${!compact && g.image ? `<img class="epic-thumb" src="${escapeHtml(g.image)}" alt="">` : ''}
@@ -1406,7 +1816,7 @@ async function fetchEpicGames() {
           <div class="epic-info">
             <div class="epic-title">${escapeHtml(g.title)}</div>
             <div class="epic-meta">
-              ${g.claimed ? '<span class="epic-claimed-badge">CLAIMED</span>' : '<span class="epic-free-badge">FREE</span>'}
+              ${store}
               ${orig ? `<span class="epic-orig">${escapeHtml(orig)}</span>` : ''}
               ${timeLeft ? `<span class="epic-time">${timeLeft}</span>` : ''}
             </div>
@@ -1415,17 +1825,15 @@ async function fetchEpicGames() {
       `;
     }).join('');
 
-    if (!allClaimed) {
-      list.insertAdjacentHTML('beforeend', '<button class="epic-got-btn" id="epicGotBtn">\u2714 Got them</button>');
-      document.getElementById('epicGotBtn').addEventListener('click', async () => {
-        await api('epic/claim', { method: 'POST' });
-        fetchEpicGames();
-      });
-    }
+    list.insertAdjacentHTML('beforeend', `<button class="epic-got-btn" id="${kind.id}GotBtn">\u2714 Got them</button>`);
+    document.getElementById(`${kind.id}GotBtn`).addEventListener('click', async () => {
+      await api(`${kind.api}/claim`, { method: 'POST' });
+      fetchFreebies(kind);
+    });
   } catch (e) {
-    console.error('[Epic]', e);
-    const list = document.getElementById('epicList');
-    if (list) list.innerHTML = '<div class="news-loading">Epic Store unavailable</div>';
+    console.error(`[${kind.id}]`, e);
+    if (body) body.innerHTML = `<div class="epic-list" id="${kind.id}List"><div class="news-loading">${kind.label} unavailable — retrying…</div></div>`;
+    scheduleRetry(kind.id, () => fetchFreebies(kind), 60000);
   }
 }
 
@@ -1527,6 +1935,14 @@ function startUpdates() {
     if (body) fetchNews(body);
   }, 900000));
 
+  // Free games (Epic + Steam) — every hour (freebies rotate weekly, hourly is plenty)
+  if (hasWidget('games')) updateIntervals.push(setInterval(fetchGames, 3600000));
+
+  // Incoming remote to-dos (from the /add LAN page) — surface new ones as toasts.
+  // Always on (not gated by a widget) so it works on any layout.
+  pollIncomingTasks();
+  updateIntervals.push(setInterval(pollIncomingTasks, 15000));
+
   // Uptime — every 10 seconds
   updateIntervals.push(setInterval(() => {
     const mins = Math.floor((Date.now() - startTime) / 60000);
@@ -1534,6 +1950,12 @@ function startUpdates() {
     const el = document.getElementById('uptimeDisplay');
     if (el) el.textContent = `Uptime: ${display}`;
   }, 10000));
+
+  // Greeting — refresh once a minute so it rolls from morning → afternoon → evening
+  updateIntervals.push(setInterval(setGreeting, 60000));
+
+  // Auto light/dark — re-check every minute so it flips at the 6 AM / 8 PM boundaries
+  updateIntervals.push(setInterval(applyAutoTheme, 60000));
 }
 
 // ═══════════════════════════════════════════
@@ -1543,9 +1965,15 @@ function startUpdates() {
 function setGreeting() {
   const h = new Date().getHours();
   let g = 'Good evening';
-  if (h < 12) g = 'Good morning';
+  if (h < 5 || h >= 22) g = 'Good night';
+  else if (h < 12) g = 'Good morning';
   else if (h < 17) g = 'Good afternoon';
-  document.getElementById('greeting').textContent = g;
+  const el = document.getElementById('greeting');
+  if (!el || el.textContent === g) return;
+  el.textContent = g;
+  el.classList.remove('greeting-fade');
+  void el.offsetWidth;
+  el.classList.add('greeting-fade');
 }
 
 // ═══════════════════════════════════════════
@@ -1782,11 +2210,41 @@ const THEME_CYCLE = ['dark', 'light', 'night'];
 const THEME_ICONS = { dark: '&#9788;', light: '&#9789;', night: '&#9733;' };
 const THEME_LABELS = { dark: 'Switch to light mode', light: 'Switch to night mode', night: 'Switch to dark mode' };
 
-function loadTheme() {
-  const saved = localStorage.getItem('nestpi-theme');
-  if (saved && THEME_CYCLE.includes(saved)) {
-    document.documentElement.setAttribute('data-theme', saved);
-  }
+function _storage(method, key, value) {
+  try { return method === 'get' ? localStorage.getItem(key) : localStorage.setItem(key, value); }
+  catch { return null; }
+}
+
+// ── Automatic light/dark by time of day ──
+// Light theme during the day, Dark at night. Time-driven (not localStorage),
+// which suits the kiosk where localStorage is disabled. Tapping the theme button
+// overrides only until the next scheduled switch.
+const AUTO_LIGHT_HOUR = 6;    // 6 AM → light
+const AUTO_DARK_HOUR = 20;    // 8 PM → dark
+let _manualOverridePeriod = null;  // the auto period during which the user forced a manual choice
+
+function autoThemeFor(date = new Date()) {
+  const h = date.getHours();
+  return (h >= AUTO_LIGHT_HOUR && h < AUTO_DARK_HOUR) ? 'light' : 'dark';
+}
+
+function setTheme(name) {
+  document.documentElement.setAttribute('data-theme', name);
+  _storage('set', 'nestpi-theme', name);   // no-op on the kiosk; helps in a browser
+  updateThemeBtn();
+}
+
+// Apply the time-appropriate theme unless the user manually overrode it during
+// the current period. Crossing into a new period clears the override.
+function applyAutoTheme() {
+  const auto = autoThemeFor();
+  if (_manualOverridePeriod === auto) return;       // respect this-period manual choice
+  _manualOverridePeriod = null;                     // new period / no override → resume auto
+  if (document.documentElement.getAttribute('data-theme') !== auto) setTheme(auto);
+}
+
+function initTheme() {
+  applyAutoTheme();
   updateThemeBtn();
 }
 
@@ -1794,9 +2252,8 @@ function toggleTheme() {
   const current = document.documentElement.getAttribute('data-theme') || 'dark';
   const idx = THEME_CYCLE.indexOf(current);
   const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
-  document.documentElement.setAttribute('data-theme', next);
-  localStorage.setItem('nestpi-theme', next);
-  updateThemeBtn();
+  _manualOverridePeriod = autoThemeFor();   // remember we overrode during this period
+  setTheme(next);
 }
 
 function updateThemeBtn() {
@@ -1815,6 +2272,14 @@ document.getElementById('editBtn').addEventListener('click', toggleEditMode);
 document.getElementById('addWidgetBtn').addEventListener('click', showAddPanel);
 document.getElementById('fullscreenBtn').addEventListener('click', toggleFullscreen);
 document.getElementById('themeBtn').addEventListener('click', toggleTheme);
+document.getElementById('exitBtn').addEventListener('click', () => {
+  if (!confirm('Exit NestPi?')) return;
+  if (window.pywebview?.api?.close) {
+    window.pywebview.api.close();
+  } else {
+    fetch('/api/exit', { method: 'POST' });
+  }
+});
 document.getElementById('settingsBtn').addEventListener('click', () => {
   renderSettingsPanel();
   document.getElementById('settingsOverlay').classList.add('visible');
@@ -1832,6 +2297,79 @@ document.getElementById('addPanelClose').addEventListener('click', () => {
 document.getElementById('addPanelOverlay').addEventListener('click', (e) => {
   if (e.target === e.currentTarget) e.currentTarget.classList.remove('visible');
 });
+document.getElementById('feedbackBtn').addEventListener('click', () => {
+  renderFeedbackPanel();
+  document.getElementById('feedbackOverlay').classList.add('visible');
+});
+document.getElementById('feedbackClose').addEventListener('click', () => {
+  document.getElementById('feedbackOverlay').classList.remove('visible');
+});
+document.getElementById('feedbackOverlay').addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) e.currentTarget.classList.remove('visible');
+});
+
+// ═══════════════════════════════════════════
+//  Idle Screen — dim to a minimal clock after inactivity
+// ═══════════════════════════════════════════
+
+const IDLE_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
+let _idleTimer = null;
+let _idleTicker = null;
+
+function _updateIdleClock() {
+  const screen = document.getElementById('idleScreen');
+  if (!screen || !screen.classList.contains('visible')) return;
+
+  const now = new Date();
+  const theme = document.documentElement.getAttribute('data-theme') || 'dark';
+  const timeEl = document.getElementById('idleTime');
+  const dateEl = document.getElementById('idleDate');
+
+  // Per-theme time format: night uses 24h (distinct feel), others 12h.
+  let timeStr;
+  if (theme === 'night') {
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    timeStr = `${hh}:${mm}`;
+  } else {
+    const h12 = (now.getHours() % 12) || 12;
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const period = now.getHours() >= 12 ? 'PM' : 'AM';
+    timeStr = (theme === 'light') ? `${h12}:${mm} ${period}` : `${h12}:${mm}`;
+  }
+  if (timeEl) timeEl.textContent = timeStr;
+
+  if (dateEl) {
+    dateEl.textContent = `${DAY_NAMES[now.getDay()]} · ${MONTH_NAMES[now.getMonth()]} ${now.getDate()}, ${now.getFullYear()}`;
+  }
+}
+
+function showIdleScreen() {
+  const screen = document.getElementById('idleScreen');
+  if (!screen) return;
+  _updateIdleClock();
+  screen.classList.add('visible');
+  if (!_idleTicker) _idleTicker = setInterval(_updateIdleClock, 1000);
+}
+
+function hideIdleScreen() {
+  const screen = document.getElementById('idleScreen');
+  if (!screen) return;
+  screen.classList.remove('visible');
+  if (_idleTicker) { clearInterval(_idleTicker); _idleTicker = null; }
+}
+
+function resetIdleTimer() {
+  const screen = document.getElementById('idleScreen');
+  if (screen && screen.classList.contains('visible')) hideIdleScreen();
+  clearTimeout(_idleTimer);
+  _idleTimer = setTimeout(showIdleScreen, IDLE_TIMEOUT_MS);
+}
+
+['mousemove','mousedown','keydown','touchstart','wheel'].forEach(evt => {
+  document.addEventListener(evt, resetIdleTimer, { passive: true });
+});
+resetIdleTimer();
 
 // ═══════════════════════════════════════════
 //  Live Reload (auto-refresh on code changes)
@@ -1857,14 +2395,170 @@ async function checkForUpdates() {
 setInterval(checkForUpdates, 10000);
 
 // ═══════════════════════════════════════════
+//  Morning Update (daily popup from the 6 AM routine)
+// ═══════════════════════════════════════════
+
+let _morningBuilt = false;
+
+function buildMorningModal() {
+  if (_morningBuilt) return;
+  _morningBuilt = true;
+  const overlay = document.createElement('div');
+  overlay.className = 'morning-overlay';
+  overlay.id = 'morningOverlay';
+  overlay.innerHTML =
+    '<div class="morning-card">' +
+      '<div class="morning-glow"></div>' +
+      '<div class="morning-header">' +
+        '<div class="morning-icon">☀</div>' +
+        '<div>' +
+          '<div class="morning-title">Morning Update</div>' +
+          '<div class="morning-date" id="morningDate"></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="morning-section">' +
+        '<div class="morning-label">What I changed</div>' +
+        '<div class="morning-summary" id="morningSummary"></div>' +
+      '</div>' +
+      '<div class="morning-section" id="morningQuestionBlock">' +
+        '<div class="morning-label">A question for you</div>' +
+        '<div class="morning-question" id="morningQuestion"></div>' +
+        '<div class="morning-answers" id="morningAnswers"></div>' +
+      '</div>' +
+      '<button class="morning-close" id="morningCloseBtn">Got it</button>' +
+    '</div>';
+  document.body.appendChild(overlay);
+  const close = () => {
+    if (overlay._morningId) _morningSetSeen(overlay._morningId);
+    overlay.classList.remove('visible');
+  };
+  document.getElementById('morningCloseBtn').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+}
+
+// Render the answer buttons for the morning question. The morning routine may
+// supply its own `choices` array in morning_update.json; otherwise we default to
+// Yes / No. The chosen answer is POSTed so the next morning's run knows what you
+// want (see scripts/morning_update.sh), then the popup dismisses itself.
+function renderMorningAnswers(data) {
+  const box = document.getElementById('morningAnswers');
+  if (!box) return;
+  const choices = Array.isArray(data.choices) && data.choices.length
+    ? data.choices.map(String)
+    : ['Yes', 'No'];
+  box.innerHTML = choices.map((c, i) =>
+    `<button class="morning-answer-btn" data-i="${i}">${escapeHtml(c)}</button>`
+  ).join('');
+
+  box.querySelectorAll('.morning-answer-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const answer = choices[Number(btn.dataset.i)];
+      box.querySelectorAll('.morning-answer-btn').forEach(b => { b.disabled = true; });
+      btn.classList.add('chosen');
+      try {
+        await api('morning/answer', {
+          method: 'POST',
+          body: JSON.stringify({ id: data.id, question: data.question, answer }),
+        });
+        box.insertAdjacentHTML('beforeend', '<div class="morning-answer-thanks">✔ Thanks — noted for tomorrow.</div>');
+      } catch (e) {
+        console.error('[morning answer]', e);
+        box.insertAdjacentHTML('beforeend', '<div class="morning-answer-thanks err">Could not save your answer.</div>');
+        box.querySelectorAll('.morning-answer-btn').forEach(b => { b.disabled = false; });
+        return;
+      }
+      _morningSetSeen(String(data.id));
+      setTimeout(() => document.getElementById('morningOverlay')?.classList.remove('visible'), 1400);
+    });
+  });
+}
+
+// "Seen" tracking. The kiosk's WebKit may have localStorage disabled, so use the
+// app's safe _storage() wrapper AND an in-memory fallback so a dismissed popup
+// doesn't reappear on the next 5-minute poll within a session.
+let _morningSeenMem = null;
+function _morningGetSeen() { return _morningSeenMem || _storage('get', 'nestpi-morning-seen'); }
+function _morningSetSeen(id) {
+  _morningSeenMem = id;
+  _storage('set', 'nestpi-morning-seen', id);
+  // Persist on the server too — localStorage is disabled in the kiosk, so this is
+  // what stops the same note re-popping (and re-asking) after every Pi restart.
+  api('morning/seen', { method: 'POST', body: JSON.stringify({ id }) })
+    .catch(e => console.warn('[NestPi] could not persist morning-seen:', e));
+}
+
+async function checkMorningUpdate() {
+  try {
+    const resp = await fetch('/static/morning_update.json?t=' + Date.now());
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (!data || !data.id) return;
+    if (_morningGetSeen() === String(data.id)) return;
+    buildMorningModal();
+    const overlay = document.getElementById('morningOverlay');
+    if (!overlay) { console.warn('[NestPi] morning modal failed to build'); return; }
+    overlay._morningId = String(data.id);
+    const dateEl = document.getElementById('morningDate');
+    const sumEl = document.getElementById('morningSummary');
+    const qEl = document.getElementById('morningQuestion');
+    const qBlock = document.getElementById('morningQuestionBlock');
+    if (dateEl) dateEl.textContent = data.date || '';
+    if (sumEl) sumEl.textContent = data.summary || 'No changes were made.';
+    if (qEl) qEl.textContent = data.question || '';
+    if (qBlock) qBlock.style.display = data.question ? '' : 'none';
+    if (data.question) renderMorningAnswers(data);
+    // If the idle/clock screen is up (e.g. at 6 AM after a night idle), dismiss
+    // it so the popup is front-and-center instead of hidden behind the clock.
+    if (typeof hideIdleScreen === 'function') hideIdleScreen();
+    overlay.classList.add('visible');
+    console.log('[NestPi] showing morning update', data.id);
+  } catch (e) {
+    console.warn('[NestPi] checkMorningUpdate failed:', e);
+  }
+}
+
+// Seed the "seen" id from the server first (survives restarts — localStorage is
+// dead in the kiosk), THEN check once on load and every minute. morning_update.json
+// isn't part of the version hash, so this poll is how a fresh note reaches the screen.
+async function _morningInit() {
+  try {
+    const r = await fetch('/api/morning/seen?t=' + Date.now());
+    if (r.ok) { const d = await r.json(); if (d && d.id) _morningSeenMem = String(d.id); }
+  } catch (e) { /* offline / first run — fall back to in-memory gate */ }
+  checkMorningUpdate();
+  setInterval(checkMorningUpdate, 60000);
+}
+_morningInit();
+
+// ═══════════════════════════════════════════
 //  Initialize
 // ═══════════════════════════════════════════
 
-(async function init() {
-  loadTheme();
+// Synchronous init — uses server-embedded data, no fetch needed
+try {
+  initTheme();
   setGreeting();
-  await loadSettings();
-  await loadLayout();
+
+  // Load settings from embedded data
+  if (window.__NESTPI_INIT__ && window.__NESTPI_INIT__.settings) {
+    settings = window.__NESTPI_INIT__.settings;
+    applySettings(settings);
+  }
+
+  // Load layout from embedded data
+  if (window.__NESTPI_INIT__ && window.__NESTPI_INIT__.layout) {
+    var raw = window.__NESTPI_INIT__.layout;
+    layout = normalizeLayout(Array.isArray(raw) && raw.length ? raw : Object.keys(WIDGET_REGISTRY));
+  } else {
+    layout = normalizeLayout(Object.keys(WIDGET_REGISTRY));
+  }
+
   renderDashboard();
-  checkForUpdates();
-})();
+} catch (e) {
+  // Show error visually on screen
+  var d = document.getElementById('_dbg');
+  if (!d) { d = document.createElement('div'); d.id = '_dbg';
+    d.style.cssText = 'position:fixed;bottom:0;left:0;right:0;background:red;color:white;padding:12px;font:14px monospace;z-index:99999;';
+    document.body.appendChild(d); }
+  d.textContent = 'INIT ERROR: ' + e.message;
+}

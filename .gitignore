@@ -15,6 +15,20 @@ data/tasks.json
 data/streak.json
 data/devices.json
 data/epic_claimed.json
+data/steam_claimed.json
+data/feedback.json
+data/morning_answers.jsonl
+data/layout.json
+
+# Atomic-write temp files (write_json writes a *.tmp then renames it into place)
+data/*.tmp
+
+# Morning-update routine — local-only state and logs
+static/morning_update.json
+data/morning_log.jsonl
+data/morning_cron.log
+data/_morning_note.json
+data/morning_seen.json
 
 # OS
 .DS_Store

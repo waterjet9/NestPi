@@ -6,7 +6,7 @@
 <title>NestPi</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v={{ version }}">
 </head>
 <body>
 
@@ -28,7 +28,9 @@
       <button class="topbar-btn" id="themeBtn" title="Toggle theme">&#9788;</button>
       <button class="topbar-btn" id="fullscreenBtn" title="Toggle fullscreen">&#x26F6;</button>
       <button class="topbar-btn" id="settingsBtn" title="Settings">&#9881;</button>
+      <button class="topbar-btn" id="feedbackBtn" title="Report a problem">&#9888;</button>
       <button class="topbar-btn" id="editBtn" title="Edit layout">&#9998;</button>
+      <button class="topbar-btn" id="exitBtn" title="Exit NestPi" style="color:#ff5f57;">&#x2716;</button>
     </div>
   </div>
 
@@ -61,6 +63,12 @@
   </div>
 </div>
 
+<!-- Idle Screen (shown after 10 min of inactivity) -->
+<div class="idle-screen" id="idleScreen">
+  <div class="idle-time" id="idleTime">--:--</div>
+  <div class="idle-date" id="idleDate"></div>
+</div>
+
 <!-- Settings Panel -->
 <div class="settings-overlay" id="settingsOverlay">
   <div class="settings-panel" id="settingsPanel">
@@ -72,6 +80,40 @@
   </div>
 </div>
 
-<script src="/static/app.js"></script>
+<!-- Report-a-problem Panel -->
+<div class="settings-overlay" id="feedbackOverlay">
+  <div class="settings-panel" id="feedbackPanel">
+    <div class="settings-header">
+      <div class="settings-title">Report a problem</div>
+      <button class="add-panel-close" id="feedbackClose">&times;</button>
+    </div>
+    <div class="settings-body" id="feedbackBody"></div>
+  </div>
+</div>
+
+<script>
+window.__NESTPI_INIT__ = {
+  layout: {{ init_layout | safe }},
+  settings: {{ init_settings | safe }}
+};
+window.onerror = function(msg, src, line, col, err) {
+  // Benign: browser fires this when a ResizeObserver callback would cause
+  // another layout pass. We already defer writes via rAF, so ignore it.
+  if (typeof msg === 'string' && msg.indexOf('ResizeObserver loop') !== -1) return;
+  var d = document.getElementById('_dbg');
+  if (!d) {
+    d = document.createElement('div'); d.id = '_dbg';
+    d.style.cssText = 'position:fixed;bottom:0;left:0;right:0;background:rgba(200,50,50,0.95);color:white;padding:10px 14px;font:12px monospace;z-index:99999;max-height:25vh;overflow:auto;cursor:pointer;';
+    d.title = 'Click to dismiss';
+    d.addEventListener('click', function() { d.remove(); });
+    document.body.appendChild(d);
+  }
+  if (d.children.length >= 5) return; // cap at 5 lines
+  var row = document.createElement('div');
+  row.textContent = msg + ' (' + (src || '?') + ':' + (line || '?') + ')';
+  d.appendChild(row);
+};
+</script>
+<script src="/static/app.js?v={{ version }}"></script>
 </body>
 </html>

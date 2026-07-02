@@ -1,6 +1,6 @@
 [Unit]
 Description=NestPi Dashboard
-After=network-online.target
+After=network-online.target graphical.target
 Wants=network-online.target
 
 [Service]
@@ -8,9 +8,13 @@ Type=simple
 User=YOUR_USERNAME
 WorkingDirectory=/path/to/nestpi
 ExecStart=/path/to/nestpi/venv/bin/python /path/to/nestpi/app.py
-Restart=on-failure
+Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
+# Display access — replace 1000 with your user's ID (run: id -u)
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=DISPLAY=:0
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=graphical.target
