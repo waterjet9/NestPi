@@ -731,6 +731,9 @@ def fetch_quote():
         "building a business — the kind that fires you up to keep going through "
         "hard days, stay disciplined, and push the business forward. Keep it "
         "punchy and uplifting. "
+        # Hard length cap: the kiosk widget is small (7" 1280x600 screen) and
+        # auto-fits the font to the text, so long quotes render unreadably tiny.
+        "The quote must be at most 12 words. "
         "Reply with exactly two lines and nothing else:\n"
         "Line 1: the quote text\n"
         "Line 2: a short attribution (e.g. 'Ancient Proverb', 'Unknown', or an invented name)"
@@ -750,7 +753,7 @@ def fetch_quote():
         text = proc.stdout.strip()
         lines = [l.strip() for l in text.splitlines() if l.strip()]
         content = lines[0].strip('"').strip() if lines else text
-        author  = lines[1].strip('—–-').strip() if len(lines) > 1 else "Unknown"
+        author  = lines[1].lstrip('—–- ').strip() if len(lines) > 1 else "Unknown"
         quote_cache["data"] = {"content": content, "author": author}
         quote_cache["fetched_at"] = time.time()
     except Exception as e:

@@ -38,15 +38,47 @@ let updateIntervals = [];
 //  API Helpers
 // ═══════════════════════════════════════════
 
-async function api(path, options = {}) {
-  const resp = await fetch('/api/' + path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
+// Which widgets' header LEDs reflect which API endpoint (first path segment).
+// A successful fetch turns the LED green, a failure coral — a glanceable
+// "is this instrument live?" indicator on every data-driven widget.
+const LED_ENDPOINTS = {
+  weather: ['weather', 'clockweather'],
+  sensors: ['sensors'],
+  news:    ['news'],
+  games:   ['games'],
+  quote:   ['quote'],
+  tasks:   ['tasks'],
+  devices: ['devices'],
+  music:   ['music'],
+};
+
+function setWidgetLive(path, ok) {
+  const key = path.split('?')[0].split('/')[0];
+  const ids = LED_ENDPOINTS[key];
+  if (!ids) return;
+  ids.forEach(id => {
+    const el = document.querySelector(`.widget[data-widget-id="${id}"]`);
+    if (el) el.dataset.live = ok ? 'ok' : 'err';
   });
+}
+
+async function api(path, options = {}) {
+  let resp;
+  try {
+    resp = await fetch('/api/' + path, {
+      headers: { 'Content-Type': 'application/json' },
+      ...options,
+    });
+  } catch (e) {
+    setWidgetLive(path, false);
+    throw e;
+  }
   if (!resp.ok) {
+    setWidgetLive(path, false);
     const text = await resp.text().catch(() => resp.statusText);
     throw new Error(`API ${path} → HTTP ${resp.status}: ${text}`);
   }
+  setWidgetLive(path, true);
   return resp.json();
 }
 
@@ -710,7 +742,7 @@ function renderDashboard() {
     const header = document.createElement('div');
     header.className = 'widget-header';
     header.innerHTML = `
-      <span class="widget-title">${reg.name}</span>
+      <span class="widget-title"><i class="widget-led"></i>${reg.name}</span>
       <div class="widget-icon">${reg.icon}</div>
     `;
     el.appendChild(header);
@@ -815,13 +847,19 @@ const _pendingScales = new Map(); // element → scale string
 
 function _flushResizeScales() {
   _resizeRafId = 0;
+  let quoteResized = false;
   _pendingScales.forEach((scale, el) => {
     if (el.dataset.widgetScale !== scale) {
       el.dataset.widgetScale = scale;
       el.style.setProperty('--widget-scale', scale);
+      // The quote's base font follows --widget-scale, so a resize can push the
+      // fitted text out of bounds — refit it (also covers a quote rendered
+      // into the Free Games slot via replace-with).
+      if (el.querySelector('.quote-body')) quoteResized = true;
     }
   });
   _pendingScales.clear();
+  if (quoteResized) fitQuoteText();
 }
 
 function setupAutoresize() {
@@ -1736,10 +1774,18 @@ function fitQuoteText() {
   const textEl = document.getElementById('quoteText');
   if (!body || !textEl) return;
   textEl.style.fontSize = '';
-  let size = parseFloat(getComputedStyle(textEl).fontSize);
-  const min = 9;
-  while (body.scrollHeight > body.clientHeight && size > min) {
-    size -= 0.5;
+  if (body.clientHeight <= 0) return; // widget not laid out yet — keep CSS size
+  const max = parseFloat(getComputedStyle(textEl).fontSize);
+  const MIN = 11;
+  if (body.scrollHeight <= body.clientHeight) return;
+  // One measured shrink instead of the old 0.5px step loop: every scrollHeight
+  // read forces a synchronous reflow, so long quotes janked the kiosk through
+  // dozens of layout passes and could bottom out at an unreadable 9px.
+  let size = Math.max(MIN, Math.floor(max * (body.clientHeight / body.scrollHeight)));
+  textEl.style.fontSize = size + 'px';
+  // Wrapping changes as the font shrinks; correct with a few 1px steps at most.
+  while (body.scrollHeight > body.clientHeight && size > MIN) {
+    size -= 1;
     textEl.style.fontSize = size + 'px';
   }
 }
@@ -2244,6 +2290,14 @@ function applyAutoTheme() {
 }
 
 function initTheme() {
+  // Testing hook: ?theme=dark|light|night pins the theme for this page load.
+  // The kiosk always loads plain "/", so this never affects normal operation.
+  const forced = new URLSearchParams(location.search).get('theme');
+  if (forced && THEME_CYCLE.includes(forced)) {
+    _manualOverridePeriod = autoThemeFor();
+    setTheme(forced);
+    return;
+  }
   applyAutoTheme();
   updateThemeBtn();
 }

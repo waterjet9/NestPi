@@ -2,36 +2,43 @@
    NestPi Dashboard — Stylesheet
    ═══════════════════════════════════════════ */
 
-/* ── Variables & Reset ── */
+/* ── Variables & Reset ──
+   "Flight Deck" design language: dark slate instrument panel, phosphor-amber
+   primary + cyan data accents, monospace tabular readouts, flat hairline-
+   bordered cards with tick-mark rules. Everything stays cheap for the
+   WebKitGTK compositor: no blur, no big shadows, no ambient animation. */
 :root {
-  --bg-deep: #050507;
-  --bg-surface: #0a0b0f;
-  --bg-card: rgba(15, 16, 22, 0.92);
-  --bg-card-hover: rgba(25, 26, 35, 0.95);
-  --bg-card-edit: rgba(25, 22, 12, 0.92);
-  --border-card: rgba(255, 255, 255, 0.09);
-  --border-edit: rgba(245, 185, 66, 0.35);
-  --text-primary: #dedad4;
-  --text-secondary: rgba(218, 214, 208, 0.65);
-  --text-dim: rgba(218, 214, 208, 0.38);
-  --accent: #d9a030;
-  --accent-glow: rgba(217, 160, 48, 0.1);
-  --accent-soft: rgba(217, 160, 48, 0.06);
-  --teal: #3baaa2;
-  --coral: #cc5555;
-  --blue: #5a9ad5;
-  --purple: #8882d0;
-  --green: #40c4a0;
-  --green-glow: rgba(64, 196, 160, 0.08);
-  --radius-sm: 10px;
-  --radius-md: 14px;
-  --radius-lg: 18px;
-  --radius-xl: 24px;
-  --shadow-card: 0 2px 12px rgba(0,0,0,0.5);
-  --shadow-glow: 0 0 20px rgba(217, 160, 48, 0.05);
+  --bg-deep: #0b0f14;
+  --bg-surface: #0f141b;
+  --bg-card: rgba(18, 24, 32, 0.92);
+  --bg-card-hover: rgba(24, 32, 42, 0.95);
+  --bg-card-edit: rgba(32, 27, 16, 0.92);
+  --border-card: rgba(158, 186, 200, 0.13);
+  --border-edit: rgba(255, 180, 84, 0.4);
+  --text-primary: #d7e0e6;
+  --text-secondary: rgba(205, 218, 226, 0.62);
+  --text-dim: rgba(205, 218, 226, 0.36);
+  --accent: #ffb454;
+  --accent-glow: rgba(255, 180, 84, 0.12);
+  --accent-soft: rgba(255, 180, 84, 0.07);
+  --teal: #7fd4c1;
+  --coral: #e05c5c;
+  --blue: #6fa8dc;
+  --purple: #9a94d8;
+  --green: #46c97e;
+  --green-glow: rgba(70, 201, 126, 0.1);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --shadow-card: none;
+  --shadow-glow: none;
   --transition: 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  --font-display: 'Outfit', sans-serif;
-  --font-body: 'Plus Jakarta Sans', sans-serif;
+  --font-display: 'Rajdhani', sans-serif;
+  --font-body: 'IBM Plex Sans', sans-serif;
+  --font-mono: 'IBM Plex Mono', 'Menlo', monospace;
+  /* Tick-mark rule drawn along each card's bottom edge */
+  --tick-color: rgba(158, 186, 200, 0.28);
   /* Autoresize scales — --widget-scale is set per-widget by ResizeObserver,
      --base-scale is set from the user's font-size setting */
   --widget-scale: 1;
@@ -67,13 +74,13 @@ html, body {
 }
 .ambient-bg .orb:nth-child(1) {
   width: 500px; height: 500px;
-  background: radial-gradient(circle, rgba(217,160,48,0.10) 0%, rgba(217,160,48,0.03) 40%, transparent 70%);
+  background: radial-gradient(circle, rgba(255,180,84,0.10) 0%, rgba(255,180,84,0.03) 40%, transparent 70%);
   top: -10%; left: -5%;
   animation-duration: 150s;
 }
 .ambient-bg .orb:nth-child(2) {
   width: 400px; height: 400px;
-  background: radial-gradient(circle, rgba(59,170,162,0.07) 0%, rgba(59,170,162,0.02) 40%, transparent 70%);
+  background: radial-gradient(circle, rgba(127,212,193,0.07) 0%, rgba(127,212,193,0.02) 40%, transparent 70%);
   bottom: -15%; right: -5%;
   animation-duration: 160s; animation-delay: -20s;
 }
@@ -110,8 +117,9 @@ html, body {
 .topbar-left { display: flex; align-items: center; gap: 14px; }
 .topbar-logo {
   font-family: var(--font-display);
-  font-weight: 700; font-size: 18px;
-  letter-spacing: -0.5px;
+  font-weight: 700; font-size: 17px;
+  text-transform: uppercase;
+  letter-spacing: 2.5px;
 }
 .topbar-logo span { color: var(--accent); }
 .topbar-greeting {
@@ -194,6 +202,18 @@ html, body {
   display: flex; flex-direction: column;
   animation: widgetIn 0.5s cubic-bezier(0.2,0.8,0.2,1) backwards;
 }
+/* Signature: instrument tick-mark rule along each card's bottom edge.
+   One static repeating-gradient strip — no extra layers, no animation. */
+.widget::after {
+  content: '';
+  position: absolute;
+  bottom: 0; left: 12px; right: 12px;
+  height: 4px;
+  background: repeating-linear-gradient(90deg,
+    var(--tick-color) 0 1px, transparent 1px 11px);
+  pointer-events: none;
+}
+.edit-mode .widget::after { display: none; }
 /* widget shimmer removed — saves one GPU compositing layer per widget */
 @keyframes widgetIn {
   from { opacity: 0; transform: scale(0.92) translateY(12px); }
@@ -208,16 +228,36 @@ html, body {
   margin-bottom: 8px; flex-shrink: 0;
 }
 .widget-title {
-  font-family: var(--font-display);
-  font-size: 11px; font-weight: 600;
-  text-transform: uppercase; letter-spacing: 1px;
+  font-family: var(--font-mono);
+  font-size: 9px; font-weight: 500;
+  text-transform: uppercase; letter-spacing: 1.6px;
   color: var(--text-secondary);
+  display: flex; align-items: center; gap: 7px;
+}
+/* Live-data LED: dim by default, green when the widget's last fetch
+   succeeded, coral when it failed. Set via data-live on the .widget. */
+.widget-led {
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  flex-shrink: 0;
+  transition: background 0.4s ease, box-shadow 0.4s ease;
+}
+.widget[data-live="ok"] .widget-led {
+  background: var(--green);
+  box-shadow: 0 0 5px var(--green-glow);
+}
+.widget[data-live="err"] .widget-led {
+  background: var(--coral);
+  box-shadow: 0 0 5px rgba(224, 92, 92, 0.3);
 }
 .widget-icon {
   width: 26px; height: 26px;
   border-radius: var(--radius-sm);
   display: flex; align-items: center; justify-content: center;
   font-size: 13px; flex-shrink: 0;
+  filter: grayscale(1);
+  opacity: 0.45;
 }
 .widget-body {
   flex: 1; display: flex; flex-direction: column;
@@ -318,18 +358,20 @@ html, body {
   animation: none !important;
 }
 
+/* Flat panel: touches/hovers just brighten the hairline, no lift/shadow
+   (cheaper to paint, and lift reads wrong on a physical instrument panel). */
 .widget-grid:not(.edit-mode) .widget:hover {
-  border-color: rgba(255, 255, 255, 0.16);
-  box-shadow: var(--shadow-card), 0 6px 24px rgba(0,0,0,0.45);
-  transform: translateY(-2px);
+  border-color: rgba(158, 186, 200, 0.28);
 }
 
 /* ── Clock ── */
 .clock-time {
-  font-family: var(--font-display);
-  font-size: calc(38px * var(--base-scale) * var(--widget-scale));
-  font-weight: 300;
-  letter-spacing: -2px; line-height: 1;
+  /* Mono digits: fixed-width numerals mean the time never jitters
+     horizontally as seconds tick over. */
+  font-family: var(--font-mono);
+  font-size: calc(36px * var(--base-scale) * var(--widget-scale));
+  font-weight: 400;
+  letter-spacing: -1px; line-height: 1;
 }
 .clock-seconds {
   font-size: calc(16px * var(--base-scale) * var(--widget-scale));
@@ -388,14 +430,14 @@ html, body {
   display: flex; align-items: baseline; gap: 6px;
   min-width: 0;
 }
-.cw-sm-time { font-size: calc(26px * var(--base-scale) * var(--widget-scale)); letter-spacing: -1px; line-height: 1.05; }
+.cw-sm-time { font-family: var(--font-mono); font-size: calc(25px * var(--base-scale) * var(--widget-scale)); letter-spacing: -1px; line-height: 1.05; }
 .cw-sm-icon {
   font-size: calc(20px * var(--base-scale) * var(--widget-scale));
   line-height: 1; flex-shrink: 0;
   font-family: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji",
                "Segoe UI Symbol", "Symbola", "DejaVu Sans", sans-serif;
 }
-.cw-sm-temp { font-size: calc(18px * var(--base-scale) * var(--widget-scale)); letter-spacing: -0.5px; line-height: 1; flex-shrink: 0; }
+.cw-sm-temp { font-family: var(--font-mono); font-size: calc(17px * var(--base-scale) * var(--widget-scale)); letter-spacing: -0.5px; line-height: 1; flex-shrink: 0; }
 .cw-sm-temp sup { font-size: calc(11px * var(--base-scale) * var(--widget-scale)); }
 .cw-sm-desc {
   font-size: calc(10px * var(--base-scale) * var(--widget-scale));
@@ -409,10 +451,10 @@ html, body {
 /* ── Weather ── */
 .weather-main { display: flex; align-items: center; gap: 16px; }
 .weather-temp {
-  font-family: var(--font-display);
-  font-size: calc(36px * var(--base-scale) * var(--widget-scale));
-  font-weight: 300;
-  letter-spacing: -2px; line-height: 1;
+  font-family: var(--font-mono);
+  font-size: calc(34px * var(--base-scale) * var(--widget-scale));
+  font-weight: 400;
+  letter-spacing: -1px; line-height: 1;
 }
 .weather-temp sup {
   font-size: calc(18px * var(--base-scale) * var(--widget-scale));
@@ -447,7 +489,7 @@ html, body {
   box-shadow: 0 4px 16px rgba(0,0,0,0.4);
 }
 .music-art-placeholder {
-  background: linear-gradient(135deg, var(--purple), var(--teal));
+  background: linear-gradient(135deg, var(--accent), var(--teal));
   display: flex; align-items: center; justify-content: center;
   font-size: 22px;
 }
@@ -469,7 +511,7 @@ html, body {
 }
 .music-progress-fill {
   height: 100%; width: 0%;
-  background: linear-gradient(90deg, var(--purple), var(--teal));
+  background: linear-gradient(90deg, var(--accent), var(--teal));
   border-radius: 2px;
   transition: width 0.3s linear;
 }
@@ -495,7 +537,8 @@ html, body {
 .music-btn.play-btn:hover { transform: scale(1.08); }
 .music-time {
   display: flex; justify-content: space-between;
-  font-size: 11px; color: var(--text-dim); margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px; color: var(--text-dim); margin-top: 6px;
 }
 
 /* ── Sensors ── */
@@ -512,23 +555,31 @@ html, body {
 }
 .sensor-row:last-child { border-bottom: none; }
 .sensor-row-label {
-  font-size: 11px; text-transform: uppercase;
+  font-size: 10px; text-transform: uppercase;
   letter-spacing: 0.8px; color: var(--text-dim); font-weight: 600;
+  white-space: nowrap; flex-shrink: 0;
 }
 .sensor-row-val {
-  font-family: var(--font-display);
-  font-size: calc(17px * var(--base-scale) * var(--widget-scale));
+  font-family: var(--font-mono);
+  /* Mono digits are wider than the old display face — smaller base and a
+     capped autoresize contribution keep readouts inside a 1-col widget. */
+  font-size: calc(14px * var(--base-scale) * min(var(--widget-scale), 1.4));
   font-weight: 500; letter-spacing: -0.5px;
+  white-space: nowrap;
 }
 .sensor-row-val.temp-val { color: var(--coral); }
 .sensor-row-val.humid-val { color: var(--blue); }
 .sensor-row-val.pressure-val { color: var(--teal); }
 .sensor-row-val.air-val { color: var(--green); }
-.sensor-unit { font-size: 12px; font-weight: 400; color: var(--text-dim); }
+.sensor-unit { font-size: 10px; font-weight: 400; color: var(--text-dim); }
 .sensor-status-line { font-size: 10px; color: var(--text-dim); margin-top: 4px; text-align: right; transition: color 0.2s ease; }
 .sensor-status-line.offline { color: var(--coral); font-weight: 600; }
-.sensor-row-valgroup { display: flex; align-items: center; gap: 8px; }
-.sensor-humid-trend { font-size: 10px; color: var(--text-dim); font-style: italic; opacity: 0.75; }
+.sensor-row-valgroup { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* Trend note yields first when the row is tight — the label and value never truncate */
+.sensor-humid-trend {
+  font-size: 10px; color: var(--text-dim); font-style: italic; opacity: 0.75;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
 
 /* ── Devices ── */
 .device-list { display: flex; flex-direction: column; gap: 8px; flex: 1; }
@@ -775,9 +826,9 @@ html, body {
   justify-content: center; gap: 4px; flex: 1;
 }
 .streak-number {
-  font-size: calc(52px * var(--base-scale) * var(--widget-scale));
-  font-weight: 800;
-  font-family: var(--font-display);
+  font-size: calc(50px * var(--base-scale) * var(--widget-scale));
+  font-weight: 600;
+  font-family: var(--font-mono);
   line-height: 1;
   background: linear-gradient(135deg, var(--accent), #e8832a, var(--accent));
   background-size: 200% 200%;
@@ -833,15 +884,20 @@ html, body {
 }
 .quote-text {
   position: relative;
-  font-size: calc(14px * var(--base-scale) * var(--widget-scale));
+  /* min() caps the autoresize contribution: quote length varies daily, so a
+     big widget must not balloon the base size the JS fitter starts from
+     (that's what made the quote swing between huge and tiny). */
+  font-size: calc(15px * var(--base-scale) * min(var(--widget-scale), 1.5));
   font-weight: 400;
-  line-height: 1.55; color: var(--text-primary);
+  line-height: 1.5; color: var(--text-primary);
   font-style: italic;
 }
 .quote-author {
-  font-size: 12px; font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 10px; font-weight: 500;
+  text-transform: uppercase;
   color: var(--accent);
-  letter-spacing: 0.3px;
+  letter-spacing: 1.2px;
 }
 .quote-refresh-btn {
   position: absolute; bottom: 0; right: 0;
@@ -970,26 +1026,26 @@ html, body {
   display: flex; align-items: center; justify-content: center;
   font-size: 32px; cursor: pointer;
   transition: var(--transition);
-  box-shadow: 0 4px 24px rgba(245, 185, 66, 0.2);
+  box-shadow: 0 4px 24px rgba(255, 180, 84, 0.2);
   position: relative;
 }
 .voice-circle::before {
   content: '';
   position: absolute; inset: -8px;
   border-radius: 50%;
-  border: 2px solid rgba(245, 185, 66, 0.15);
+  border: 2px solid rgba(255, 180, 84, 0.15);
   transition: var(--transition);
 }
 .voice-circle:hover { transform: scale(1.05); }
 .voice-circle:hover::before {
-  inset: -14px; border-color: rgba(245, 185, 66, 0.25);
+  inset: -14px; border-color: rgba(255, 180, 84, 0.25);
 }
 .voice-circle.listening {
   animation: voicePulse 1.5s ease-in-out infinite;
 }
 @keyframes voicePulse {
-  0%, 100% { box-shadow: 0 4px 24px rgba(245, 185, 66, 0.2); }
-  50% { box-shadow: 0 4px 48px rgba(245, 185, 66, 0.4), 0 0 80px rgba(245, 185, 66, 0.15); }
+  0%, 100% { box-shadow: 0 4px 24px rgba(255, 180, 84, 0.2); }
+  50% { box-shadow: 0 4px 48px rgba(255, 180, 84, 0.4), 0 0 80px rgba(255, 180, 84, 0.15); }
 }
 .voice-hint {
   text-align: center; font-size: 13px;
@@ -1264,7 +1320,10 @@ html, body {
   display: flex; align-items: center;
   justify-content: space-between;
   padding: 6px 4px 0; flex-shrink: 0;
-  font-size: 10px; color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 9px; letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: var(--text-dim);
   border-top: 1px solid rgba(255,255,255,0.02);
 }
 .statusbar-left, .statusbar-right {
@@ -1282,46 +1341,44 @@ html, body {
   50%       { transform: scale(1.2); opacity: 1;   }
 }
 
-/* ── Light Theme ── */
+/* ── Light Theme — daylight cockpit: cool aluminum panel, ink text ── */
 [data-theme="light"] {
-  --bg-deep: #f0ece4;
-  --bg-surface: #e8e3da;
-  --bg-card: rgba(228, 223, 214, 0.92);
-  --bg-card-hover: rgba(218, 213, 204, 0.95);
-  --bg-card-edit: rgba(230, 220, 195, 0.92);
-  --border-card: rgba(0, 0, 0, 0.07);
-  --border-edit: rgba(180, 130, 30, 0.35);
-  --text-primary: #1a1715;
-  --text-secondary: rgba(26, 23, 21, 0.55);
-  --text-dim: rgba(26, 23, 21, 0.3);
-  --accent: #c8920a;
-  --accent-glow: rgba(200, 146, 10, 0.15);
-  --accent-soft: rgba(200, 146, 10, 0.08);
-  --teal: #2ba89e;
-  --coral: #d94848;
-  --blue: #3a8ed9;
-  --purple: #7b72e0;
-  --green: #2bac7a;
-  --green-glow: rgba(43, 172, 122, 0.12);
-  --shadow-card: 0 2px 12px rgba(0,0,0,0.06), 0 1px 3px rgba(0,0,0,0.04);
-  --shadow-glow: 0 0 30px rgba(200, 146, 10, 0.08);
+  --bg-deep: #e6eaed;
+  --bg-surface: #dde3e7;
+  --bg-card: rgba(244, 247, 249, 0.92);
+  --bg-card-hover: rgba(235, 240, 243, 0.95);
+  --bg-card-edit: rgba(245, 236, 218, 0.92);
+  --border-card: rgba(22, 35, 43, 0.13);
+  --border-edit: rgba(180, 115, 20, 0.4);
+  --text-primary: #16232b;
+  --text-secondary: rgba(22, 35, 43, 0.58);
+  --text-dim: rgba(22, 35, 43, 0.34);
+  --accent: #c07414;
+  --accent-glow: rgba(192, 116, 20, 0.15);
+  --accent-soft: rgba(192, 116, 20, 0.08);
+  --teal: #1e8a76;
+  --coral: #cc4444;
+  --blue: #3a7fc2;
+  --purple: #6f68c9;
+  --green: #1f9c5c;
+  --green-glow: rgba(31, 156, 92, 0.14);
+  --shadow-card: none;
+  --shadow-glow: none;
+  --tick-color: rgba(22, 35, 43, 0.24);
 }
 
 [data-theme="light"] .ambient-bg .orb:nth-child(1) {
-  background: radial-gradient(circle, rgba(200,146,10,0.12), transparent 70%);
+  background: radial-gradient(circle, rgba(192,116,20,0.12), transparent 70%);
 }
 [data-theme="light"] .ambient-bg .orb:nth-child(2) {
-  background: radial-gradient(circle, rgba(43,168,158,0.1), transparent 70%);
+  background: radial-gradient(circle, rgba(30,138,118,0.1), transparent 70%);
 }
 [data-theme="light"] .ambient-bg .orb:nth-child(3) {
-  background: radial-gradient(circle, rgba(123,114,224,0.08), transparent 70%);
+  background: radial-gradient(circle, rgba(111,104,201,0.08), transparent 70%);
 }
 [data-theme="light"] .ambient-bg::after { opacity: 0.3; }
 
-/* light widget shimmer removed — GPU savings */
-[data-theme="light"] .widget {
-  box-shadow: 0 2px 8px rgba(0,0,0,0.06);
-}
+/* light widget shimmer removed — GPU savings; cards stay flat (hairline only) */
 
 [data-theme="light"] .toggle {
   background: rgba(0,0,0,0.1);
@@ -1402,29 +1459,31 @@ html, body {
   border-top-color: rgba(0,0,0,0.05);
 }
 
-/* ── Night Theme — absolute minimum light ── */
+/* ── Night Theme — night-ops red: cockpits use dim red light after dark
+   because it preserves the eye's dark adaptation. Absolute minimum light. ── */
 [data-theme="night"] {
   --bg-deep: #000000;
   --bg-surface: #000000;
-  --bg-card: rgba(255, 255, 255, 0.012);
-  --bg-card-hover: rgba(255, 255, 255, 0.025);
-  --bg-card-edit: rgba(180, 140, 40, 0.02);
-  --border-card: rgba(255, 255, 255, 0.02);
-  --border-edit: rgba(180, 140, 40, 0.15);
-  --text-primary: rgba(180, 175, 168, 0.6);
-  --text-secondary: rgba(180, 175, 168, 0.28);
-  --text-dim: rgba(180, 175, 168, 0.12);
-  --accent: #8a6a1a;
-  --accent-glow: rgba(138, 106, 26, 0.05);
-  --accent-soft: rgba(138, 106, 26, 0.03);
-  --teal: #1f605b;
-  --coral: #6e2a2a;
-  --blue: #2d5577;
-  --purple: #3e3a6e;
-  --green: #1d5e45;
-  --green-glow: rgba(29, 94, 69, 0.05);
+  --bg-card: rgba(255, 80, 40, 0.015);
+  --bg-card-hover: rgba(255, 80, 40, 0.03);
+  --bg-card-edit: rgba(255, 120, 50, 0.025);
+  --border-card: rgba(255, 90, 50, 0.05);
+  --border-edit: rgba(200, 90, 30, 0.18);
+  --text-primary: rgba(230, 110, 65, 0.55);
+  --text-secondary: rgba(230, 110, 65, 0.28);
+  --text-dim: rgba(230, 110, 65, 0.13);
+  --accent: #9c4a1c;
+  --accent-glow: rgba(156, 74, 28, 0.06);
+  --accent-soft: rgba(156, 74, 28, 0.035);
+  --teal: #5e3420;
+  --coral: #7a2828;
+  --blue: #663a24;
+  --purple: #5c3222;
+  --green: #6e3e1e;
+  --green-glow: rgba(110, 62, 30, 0.06);
   --shadow-card: none;
   --shadow-glow: none;
+  --tick-color: rgba(230, 110, 65, 0.1);
 }
 
 [data-theme="night"] .ambient-bg { display: none; }
@@ -1452,12 +1511,12 @@ html, body {
   box-shadow: none;
 }
 [data-theme="night"] .toggle::after {
-  background: rgba(255,255,255,0.5);
+  background: rgba(230, 110, 65, 0.5);
   box-shadow: none;
 }
 
 [data-theme="night"] .music-btn.play-btn {
-  background: rgba(180,175,168,0.4);
+  background: rgba(230, 110, 65, 0.35);
 }
 
 [data-theme="night"] .voice-circle {
@@ -1520,57 +1579,56 @@ html, body {
   white-space: nowrap;
 }
 
-/* ── Default / Dark theme idle: elegant, ultra-thin, warm glow ── */
+/* ── Default / Dark theme idle: thin phosphor readout on slate ── */
 .idle-screen {
   background:
-    radial-gradient(ellipse at 50% 40%, rgba(217,160,48,0.05) 0%, transparent 60%),
-    #05050a;
+    radial-gradient(ellipse at 50% 40%, rgba(255,180,84,0.05) 0%, transparent 60%),
+    #090c10;
 }
 .idle-time {
   font-family: var(--font-display);
-  font-weight: 200;
+  font-weight: 300;
   font-size: 22vw;
-  letter-spacing: -0.05em;
-  color: #e8e2d4;
-  text-shadow: 0 0 80px rgba(217, 160, 48, 0.25);
+  letter-spacing: -0.02em;
+  color: #d7e0e6;
+  text-shadow: 0 0 80px rgba(255, 180, 84, 0.25);
   /* perf: disabled. Ran 60fps full-screen while idle. Restore: animation: idleBreathe 10s ease-in-out infinite; */
 }
 .idle-date {
-  font-family: var(--font-display);
+  font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 8px;
   text-transform: uppercase;
-  color: rgba(217, 160, 48, 0.55);
+  color: rgba(255, 180, 84, 0.55);
 }
 @keyframes idleBreathe {
   0%, 100% { opacity: 0.85; }
   50%      { opacity: 1; }
 }
 
-/* ── Light theme idle: editorial, bold, black on paper ── */
+/* ── Light theme idle: bold ink on aluminum ── */
 [data-theme="light"] .idle-screen {
   background:
-    radial-gradient(ellipse at 50% 120%, #e4dac6 0%, #f3ebd9 55%, #f7f1e3 100%);
+    radial-gradient(ellipse at 50% 120%, #cfd8dd 0%, #dfe5e9 55%, #e6eaed 100%);
 }
 [data-theme="light"] .idle-time {
   font-family: var(--font-display);
   font-weight: 700;
   font-size: 18vw;
-  letter-spacing: -0.08em;
-  color: #1a1714;
+  letter-spacing: -0.04em;
+  color: #16232b;
   text-shadow: none;
   animation: none;
 }
 [data-theme="light"] .idle-date {
-  font-family: var(--font-body);
-  font-style: italic;
+  font-family: var(--font-mono);
   font-weight: 400;
-  font-size: 13px;
-  letter-spacing: 1px;
-  text-transform: none;
-  color: #6b5f4c;
-  border-top: 1px solid rgba(26,23,20,0.18);
+  font-size: 12px;
+  letter-spacing: 4px;
+  text-transform: uppercase;
+  color: #4a5a64;
+  border-top: 1px solid rgba(22,35,43,0.18);
   padding-top: 10px;
   min-width: 280px;
   text-align: center;
@@ -1581,7 +1639,7 @@ html, body {
   background: #000;
 }
 [data-theme="night"] .idle-time {
-  font-family: 'Courier New', 'Menlo', monospace;
+  font-family: var(--font-mono);
   font-weight: 400;
   font-size: 14vw;
   letter-spacing: 0.02em;
@@ -1590,7 +1648,7 @@ html, body {
   /* perf: disabled. CRT flicker repainted full screen ~10x/sec while idle. Restore: animation: idleFlicker 6s steps(60, end) infinite; */
 }
 [data-theme="night"] .idle-date {
-  font-family: 'Courier New', monospace;
+  font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 3px;
   text-transform: uppercase;
@@ -1647,7 +1705,7 @@ html, body {
   background: var(--bg-card);
   border: 1px solid var(--border-card);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card), 0 0 44px rgba(217, 160, 48, 0.14);
+  box-shadow: 0 2px 12px rgba(0,0,0,0.5), 0 0 44px rgba(255, 180, 84, 0.14);
   padding: 28px 28px 24px;
   overflow: hidden;
   animation: morningPop 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2);
