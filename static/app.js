@@ -2057,8 +2057,11 @@ async function fetchNews(container) {
 
 // ── Calendar (real current date) ──
 
+let _calRenderedDay = null; // day-of-month last rendered, so midnight rollover triggers a re-render
+
 function renderCalendar(container) {
   const now = new Date();
+  _calRenderedDay = now.getDate();
   const dayName = now.toLocaleDateString('en-US', { weekday: 'long' });
   const monthDay = now.toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
 
@@ -2558,6 +2561,12 @@ function startUpdates() {
 
   // Free games (Epic + Steam) — every hour (freebies rotate weekly, hourly is plenty)
   if (hasWidget('games')) updateIntervals.push(setInterval(fetchGames, 3600000));
+
+  // Calendar — check once a minute, re-render only when the date rolls over at midnight
+  if (hasWidget('calendar')) updateIntervals.push(setInterval(() => {
+    const body = document.getElementById('widget-body-calendar');
+    if (body && new Date().getDate() !== _calRenderedDay) renderCalendar(body);
+  }, 60000));
 
   // Incoming remote to-dos (from the /add LAN page) — surface new ones as toasts.
   // Always on (not gated by a widget) so it works on any layout.

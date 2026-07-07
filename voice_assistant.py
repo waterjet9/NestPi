@@ -41,6 +41,15 @@ TTS_WAV     = "/dev/shm/nestpi_bob_tts.wav"  # tmpfs — no SD-card wear per rep
 
 SAMPLE_RATE  = 16000
 CHUNK_BYTES  = 4000          # 0.125 s of S16_LE mono @ 16 kHz
+
+# Playback must go through PipeWire (pw-play): the desktop session owns the
+# audio devices, and raw ALSA (aplay) plays into the void while e.g. the
+# browser's alarm chime is audible. aplay is only the headless fallback.
+_PLAYER = ["pw-play"] if shutil.which("pw-play") else ["aplay", "-q"]
+
+# Retried once when the configured (e.g. cloud) model is unreachable, so Bob
+# still answers with the network down.
+FALLBACK_MODEL = "llama3.2:1b"
 NESTPI_API   = "http://127.0.0.1:5000/api"
 COMMAND_MAX_SECS   = 12      # hard cap on one utterance
 COMMAND_QUIET_SECS = 5       # give up if nothing was said at all
@@ -297,9 +306,17 @@ class BobAssistant:
         try:
             reply = self._ask_ollama(text, cfg)
         except Exception as e:
-            print(f"[Bob] ollama error: {e}")
-            reply = "Sorry, I couldn't reach my language model. Check the Ollama server in settings."
-            self._set(error=str(e))
+            print(f"[Bob] ollama error ({cfg['model']}): {e}")
+            reply = None
+            if cfg["model"] != FALLBACK_MODEL:
+                # Cloud model unreachable (offline?) — answer with the local one.
+                try:
+                    reply = self._ask_ollama(text, {**cfg, "model": FALLBACK_MODEL})
+                except Exception as e2:
+                    print(f"[Bob] fallback error: {e2}")
+            if reply is None:
+                reply = "Sorry, I couldn't reach my language model. Check the Ollama server in settings."
+                self._set(error=str(e))
         self._set(state="speaking", reply=reply)
         self._speak(reply)
         self._set(state="idle")
@@ -428,7 +445,8 @@ class BobAssistant:
             voice = self._ensure_piper()
             with wave.open(TTS_WAV, "wb") as w:
                 voice.synthesize_wav(text, w)
-            subprocess.run(["aplay", "-q", TTS_WAV], timeout=120)
+            subprocess.run(_PLAYER + [TTS_WAV], timeout=120,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
             print(f"[Bob] TTS failed: {e}")
 
@@ -462,9 +480,9 @@ def _ensure_chimes():
 
 
 def _play(path):
-    """Fire-and-forget wav playback on the default (HDMI) output."""
-    if os.path.exists(path) and shutil.which("aplay"):
-        subprocess.Popen(["aplay", "-q", path],
+    """Fire-and-forget wav playback on the session's default output."""
+    if os.path.exists(path):
+        subprocess.Popen(_PLAYER + [path],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
