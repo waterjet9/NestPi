@@ -34,7 +34,7 @@ import requests
 BASE_DIR    = os.path.dirname(os.path.abspath(__file__))
 MODELS_DIR  = os.path.join(BASE_DIR, "models")
 VOSK_MODEL  = os.path.join(MODELS_DIR, "vosk-small-en")
-PIPER_VOICE = os.path.join(MODELS_DIR, "en_US-ryan-medium.onnx")
+PIPER_VOICE = os.path.join(MODELS_DIR, "en_US-ryan-high.onnx")
 CHIME_WAKE  = os.path.join(MODELS_DIR, "chime_wake.wav")
 CHIME_FAIL  = os.path.join(MODELS_DIR, "chime_fail.wav")
 TTS_WAV     = "/dev/shm/nestpi_bob_tts.wav"  # tmpfs — no SD-card wear per reply
@@ -53,6 +53,7 @@ FALLBACK_MODEL = "llama3.2:1b"
 NESTPI_API   = "http://127.0.0.1:5000/api"
 COMMAND_MAX_SECS   = 12      # hard cap on one utterance
 COMMAND_QUIET_SECS = 5       # give up if nothing was said at all
+WAKE_CONF          = 0.90    # min per-word Vosk confidence to accept the wake word
 
 # Kept deliberately short: on the Pi's CPU, prompt length is the dominant
 # latency cost — every extra sentence here is real seconds per reply.
@@ -241,6 +242,7 @@ class BobAssistant:
             # low-CPU idle state — the whole point of the Vosk approach.
             wake_rec = KaldiRecognizer(self._vosk_model, SAMPLE_RATE,
                                        json.dumps([cfg["wake"], "[unk]"]))
+            wake_rec.SetWords(True)
             self._set(state="idle", error="")
             while True:
                 if cfg["gen"] != self._config_gen:
@@ -254,11 +256,12 @@ class BobAssistant:
                     self._set(state="no-mic", error="Microphone disconnected")
                     time.sleep(3)
                     return
-                if wake_rec.AcceptWaveform(chunk):
-                    text = json.loads(wake_rec.Result()).get("text", "")
-                else:
-                    text = json.loads(wake_rec.PartialResult()).get("partial", "")
-                if cfg["wake"] in text:
+                # Only confident *final* results count. The two-token grammar
+                # makes Vosk eager to hear the wake word in any speech, so
+                # partial results are far too trigger-happy — the confidence
+                # gate on the endpointed result does the real filtering.
+                if wake_rec.AcceptWaveform(chunk) and \
+                        self._wake_heard(wake_rec.Result(), cfg["wake"]):
                     self._interact(proc, cfg)
                     return
         finally:
@@ -266,6 +269,16 @@ class BobAssistant:
                 proc.kill()
             if proc.stdout:
                 proc.stdout.close()
+
+    @staticmethod
+    def _wake_heard(result_json, wake):
+        r = json.loads(result_json)
+        if wake not in r.get("text", ""):
+            return False
+        wanted = set(wake.split())
+        confs = [w.get("conf", 0.0) for w in r.get("result", [])
+                 if w.get("word") in wanted]
+        return bool(confs) and min(confs) >= WAKE_CONF
 
     def _interact(self, proc, cfg):
         """Wake word heard: chime, capture one utterance, answer it."""
@@ -487,10 +500,18 @@ def _play(path):
 
 
 def _cleanup_for_speech(text):
-    """Make LLM output safe/pleasant for TTS: no think-blocks, no markdown."""
+    """Make LLM output safe/pleasant for TTS: no think-blocks, no markdown,
+    symbols spelled out, and proper end punctuation so Piper phrases naturally."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     text = re.sub(r"[*_#`]+", "", text)
+    text = (text.replace("°F", " degrees Fahrenheit")
+                .replace("°C", " degrees Celsius")
+                .replace("°", " degrees")
+                .replace("%", " percent"))
+    text = re.sub(r"\s*[—–]\s*", ", ", text)   # dashes become spoken pauses
     text = re.sub(r"\s+", " ", text).strip()
+    if text and text[-1] not in ".!?":
+        text += "."
     if len(text) > 500:  # cut at a sentence boundary — replies should be spoken-short
         cut = text[:500]
         dot = cut.rfind(". ")

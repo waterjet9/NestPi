@@ -38,9 +38,9 @@ if [ ! -d "$DIR/models/vosk-small-en" ]; then
   mv "$DIR/models/vosk-model-small-en-us-0.15" "$DIR/models/vosk-small-en"
   rm -f "$DIR/models/vosk-small.zip"
 fi
-if [ ! -f "$DIR/models/en_US-ryan-medium.onnx" ]; then
+if [ ! -f "$DIR/models/en_US-ryan-high.onnx" ]; then
   echo "[install] downloading Piper voice..."
-  "$DIR/venv/bin/python" -m piper.download_voices --data-dir "$DIR/models" en_US-ryan-medium
+  "$DIR/venv/bin/python" -m piper.download_voices --data-dir "$DIR/models" en_US-ryan-high
 fi
 
 # 2. Settings (runtime copy of the committed example)
