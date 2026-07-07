@@ -13,6 +13,7 @@ build/
 data/settings.json
 data/tasks.json
 data/streak.json
+data/alarm.json
 data/devices.json
 data/epic_claimed.json
 data/steam_claimed.json
@@ -33,3 +34,6 @@ data/morning_seen.json
 # OS
 .DS_Store
 Thumbs.db
+
+# Voice assistant (Bob) — speech models downloaded by install.sh, ~100 MB
+models/

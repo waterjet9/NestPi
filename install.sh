@@ -28,6 +28,21 @@ echo "[install] installing dependencies..."
 "$DIR/venv/bin/pip" install -q --upgrade pip
 "$DIR/venv/bin/pip" install -q -r "$DIR/requirements.txt"
 
+# 1b. Voice assistant models (Bob) — downloaded once, ~100 MB total
+mkdir -p "$DIR/models"
+if [ ! -d "$DIR/models/vosk-small-en" ]; then
+  echo "[install] downloading Vosk speech model..."
+  curl -sL -o "$DIR/models/vosk-small.zip" \
+    https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+  unzip -q -o "$DIR/models/vosk-small.zip" -d "$DIR/models"
+  mv "$DIR/models/vosk-model-small-en-us-0.15" "$DIR/models/vosk-small-en"
+  rm -f "$DIR/models/vosk-small.zip"
+fi
+if [ ! -f "$DIR/models/en_US-ryan-medium.onnx" ]; then
+  echo "[install] downloading Piper voice..."
+  "$DIR/venv/bin/python" -m piper.download_voices --data-dir "$DIR/models" en_US-ryan-medium
+fi
+
 # 2. Settings (runtime copy of the committed example)
 if [ ! -f "$DIR/data/settings.json" ]; then
   echo "[install] seeding data/settings.json from example..."

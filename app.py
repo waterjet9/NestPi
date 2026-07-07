@@ -26,6 +26,8 @@ import feedparser
 from flask import Flask, render_template, jsonify, request, Response, stream_with_context
 from werkzeug.utils import secure_filename
 
+import voice_assistant
+
 # ── Kasa Local Protocol (TP-Link XOR TCP, port 9999) ──
 
 def _kasa_xor(data, key=171):
@@ -110,6 +112,7 @@ TASKS_FILE    = DATA_DIR / "tasks.json"
 DEVICES_FILE  = DATA_DIR / "devices.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 STREAK_FILE   = DATA_DIR / "streak.json"
+ALARM_FILE    = DATA_DIR / "alarm.json"
 
 STATIC_DIR      = Path(__file__).parent / "static"
 BACKGROUNDS_DIR = STATIC_DIR / "backgrounds"
@@ -133,6 +136,11 @@ DEFAULT_SETTINGS = {
     "navidromeUser":        "",
     "navidromePass":        "",
     "ollamaUrl":            "http://localhost:11434",
+    # Bob — voice assistant (see voice_assistant.py)
+    "voiceEnabled":         True,
+    "voiceMic":             "",              # "" = first detected capture device
+    "voiceWakeWord":        "bob",
+    "voiceModel":           "llama3.2:1b",  # fastest tool-capable model on Pi 5 CPU
 }
 
 _settings_cache: dict = {}
@@ -144,6 +152,12 @@ def get_settings():
         saved = read_json(SETTINGS_FILE, {})
         _settings_cache = {**DEFAULT_SETTINGS, **saved}
     return dict(_settings_cache)
+
+
+# Bob — always-listening local voice assistant. The thread only starts in
+# __main__ (the kiosk service), so importing app.py for scripts/dev never
+# grabs the microphone.
+bob = voice_assistant.BobAssistant(get_settings)
 
 
 # ═══════════════════════════════════════════
@@ -623,6 +637,10 @@ def api_save_settings():
     # If lat/lon or tempUnit changed, invalidate weather cache so it refetches
     if any(k in data for k in ("weatherLat", "weatherLon", "tempUnit")):
         weather_cache["fetched_at"] = 0
+    # Voice settings changed → make Bob reopen his audio stream with new config
+    if any(k in data for k in ("voiceEnabled", "voiceMic", "voiceWakeWord",
+                               "voiceModel", "ollamaUrl")):
+        bob.configure()
     return jsonify(current)
 
 @app.route("/api/settings/background", methods=["POST"])
@@ -1197,6 +1215,48 @@ def reset_streak():
     return jsonify(data)
 
 
+# ── Alarm ──
+# Persisted server-side because the kiosk's WebKit has localStorage disabled.
+# The frontend does all the actual clock-watching and sound; this is just state.
+
+ALARM_DEFAULT = {
+    "enabled":        False,
+    "time":           "07:00",  # 24h HH:MM
+    "volume":         0.3,      # peak master gain 0–1 — capped so it wakes without blasting
+    "rampSeconds":    90,       # fade-in time from a whisper to peak
+    "autoOffMinutes": 10,       # self-silence so you never have to get up to stop it
+}
+
+@app.route("/api/alarm", methods=["GET"])
+def get_alarm():
+    return jsonify({**ALARM_DEFAULT, **read_json(ALARM_FILE, {})})
+
+@app.route("/api/alarm", methods=["POST"])
+def set_alarm():
+    data = {**ALARM_DEFAULT, **read_json(ALARM_FILE, {})}
+    body = request.get_json() or {}
+    if "enabled" in body:
+        data["enabled"] = bool(body["enabled"])
+    if "time" in body:
+        try:
+            datetime.strptime(str(body["time"]), "%H:%M")
+        except ValueError:
+            return jsonify({"error": "time must be HH:MM"}), 400
+        data["time"] = str(body["time"])
+    if "volume" in body:
+        try:
+            data["volume"] = min(1.0, max(0.05, float(body["volume"])))
+        except (TypeError, ValueError):
+            return jsonify({"error": "volume must be a number"}), 400
+    if "autoOffMinutes" in body:
+        try:
+            data["autoOffMinutes"] = min(60, max(1, int(body["autoOffMinutes"])))
+        except (TypeError, ValueError):
+            return jsonify({"error": "autoOffMinutes must be an integer"}), 400
+    write_json(ALARM_FILE, data)
+    return jsonify(data)
+
+
 # ── Tasks (full CRUD) ──
 
 def _reset_daily_tasks(tasks):
@@ -1374,6 +1434,50 @@ def reset_devices():
     return jsonify(DEFAULT_DEVICES)
 
 
+# ── Bob — voice assistant (pipeline lives in voice_assistant.py) ──
+
+@app.route("/api/voice/status")
+def voice_status():
+    # pop=1 (the kiosk's poll) also drains queued browser commands (music
+    # control). Other clients should poll without pop so they don't steal them.
+    pop = request.args.get("pop") == "1"
+    return jsonify(bob.status(pop_commands=pop))
+
+
+@app.route("/api/voice/trigger", methods=["POST"])
+def voice_trigger():
+    """Push-to-talk from the widget — same flow as hearing the wake word."""
+    bob.trigger()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/voice/mics")
+def voice_mics():
+    return jsonify(bob.list_mics())
+
+
+@app.route("/api/voice/models")
+def voice_models():
+    """List models available on the configured Ollama server (settings dropdown)."""
+    url = (get_settings().get("ollamaUrl") or "http://localhost:11434").rstrip("/")
+    try:
+        tags = requests.get(f"{url}/api/tags", timeout=5).json()
+        return jsonify([m["name"] for m in tags.get("models", [])])
+    except Exception as e:
+        return jsonify({"error": str(e)}), 502
+
+
+@app.route("/api/voice/say", methods=["POST"])
+def voice_say():
+    """Speak a test phrase — used by the Settings 'Test voice' button."""
+    data = request.get_json() or {}
+    text = (data.get("text") or "").strip()[:300]
+    if not text:
+        return jsonify({"error": "No text"}), 400
+    bob.say(text)
+    return jsonify({"ok": True})
+
+
 # ── Sensors (live from microcontroller at 10.10.40.47) ──
 
 SENSOR_URL = "http://10.10.40.47/api/data"
@@ -1429,7 +1533,44 @@ def exit_app():
 #  Start
 # ═══════════════════════════════════════════
 
+def _kill_duplicate_instances():
+    """Terminate any other process already running this same app.py, so
+    repeated manual/dev launches (or a lingering systemd-managed copy) don't
+    pile up in the background eating RAM and fighting over port 5000."""
+    import psutil
+
+    this_pid = os.getpid()
+    this_script = os.path.abspath(__file__)
+    for proc in psutil.process_iter(["pid", "cmdline", "cwd"]):
+        if proc.info["pid"] == this_pid:
+            continue
+        try:
+            cmdline = proc.info["cmdline"] or []
+            match = False
+            for arg in cmdline:
+                if not arg.endswith("app.py"):
+                    continue
+                candidate = arg if os.path.isabs(arg) else os.path.join(proc.info["cwd"] or "", arg)
+                if os.path.abspath(candidate) == this_script:
+                    match = True
+                    break
+            if not match:
+                continue
+
+            print(f"[NestPi] Duplicate instance found (PID {proc.info['pid']}), terminating...")
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except psutil.TimeoutExpired:
+                print(f"[NestPi] PID {proc.info['pid']} didn't exit in time, killing...")
+                proc.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+
+
 if __name__ == "__main__":
+    _kill_duplicate_instances()
+
     import webview
 
     class Api:
@@ -1475,6 +1616,9 @@ if __name__ == "__main__":
 
     fetcher = threading.Thread(target=background_fetcher, daemon=True)
     fetcher.start()
+
+    print("[NestPi] Starting Bob (voice assistant)...")
+    bob.start()
 
     # Run Flask in a background thread — PyWebView must own the main thread
     flask_thread = threading.Thread(

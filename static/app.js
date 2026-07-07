@@ -15,10 +15,11 @@ const WIDGET_REGISTRY = {
   news:     { name: 'News',     icon: '\u{1F4F0}', desc: 'Live headlines',        size: 'tall'   },
   calendar: { name: 'Calendar', icon: '\u{1F4C5}', desc: 'Today\'s events',      size: 'normal' },
   tasks:    { name: 'Tasks',    icon: '\u2705',     desc: 'To-do list',            size: 'large'  },
-  voice:    { name: 'Voice',    icon: '\u{1F3A4}', desc: 'Voice assistant',        size: 'normal' },
+  voice:    { name: 'Bob',      icon: '\u{1F3A4}', desc: 'Voice assistant',        size: 'normal' },
   streak:   { name: 'Streak',   icon: '\u{1F525}', desc: 'Daily counter',           size: 'normal' },
   games:    { name: 'Free Games', icon: '\u{1F3AE}', desc: 'Free on Epic & Steam',  size: 'wide'   },
   quote:    { name: 'Quote',     icon: '\u{1F4AC}', desc: 'Daily inspiration',      size: 'wide'   },
+  alarm:    { name: 'Alarm',     icon: '⏰',    desc: 'Wake-up alarm',          size: 'normal' },
 };
 
 // ── Shared date + DOM helpers (used by the clock / weather / sensor widgets) ──
@@ -50,6 +51,8 @@ const LED_ENDPOINTS = {
   tasks:   ['tasks'],
   devices: ['devices'],
   music:   ['music'],
+  alarm:   ['alarm'],
+  voice:   ['voice'],
 };
 
 function setWidgetLive(path, ok) {
@@ -377,6 +380,68 @@ function renderSettingsPanel() {
       </div>
     </div>
 
+    <!-- Voice assistant -->
+    <div class="settings-section">
+      <div class="settings-section-title">Voice Assistant — Bob</div>
+
+      <div class="settings-row">
+        <div>
+          <div class="settings-label">Enabled</div>
+          <div class="settings-desc">Always-on wake word listening</div>
+        </div>
+        <div class="unit-toggle settings-control">
+          <button id="voiceOn" class="${settings.voiceEnabled !== false ? 'active' : ''}">On</button>
+          <button id="voiceOff" class="${settings.voiceEnabled === false ? 'active' : ''}">Off</button>
+        </div>
+      </div>
+
+      <div class="settings-row">
+        <div>
+          <div class="settings-label">Wake Word</div>
+          <div class="settings-desc">Short, two syllables works best</div>
+        </div>
+        <input type="text" class="settings-input settings-control" id="settingsWakeWord"
+          placeholder="bob" value="${escapeHtml(settings.voiceWakeWord || 'bob')}">
+      </div>
+
+      <div class="settings-row">
+        <div>
+          <div class="settings-label">Microphone</div>
+          <div class="settings-desc">USB mics appear here when plugged in</div>
+        </div>
+        <select class="settings-input settings-control" id="settingsVoiceMic">
+          <option value="">Auto (first mic found)</option>
+        </select>
+      </div>
+
+      <div class="settings-row">
+        <div>
+          <div class="settings-label">Ollama Server</div>
+          <div class="settings-desc">Local Pi, or a faster machine on your LAN</div>
+        </div>
+        <input type="text" class="settings-input settings-control" id="settingsOllama"
+          placeholder="http://localhost:11434" value="${settings.ollamaUrl || ''}">
+      </div>
+
+      <div class="settings-row">
+        <div>
+          <div class="settings-label">Model</div>
+          <div class="settings-desc">Models on the Ollama server</div>
+        </div>
+        <select class="settings-input settings-control" id="settingsVoiceModel">
+          <option value="${escapeHtml(settings.voiceModel || 'llama3.2:1b')}" selected>${escapeHtml(settings.voiceModel || 'llama3.2:1b')}</option>
+        </select>
+      </div>
+
+      <div class="settings-row">
+        <div>
+          <div class="settings-label">Test Voice</div>
+          <div class="settings-desc">Speaks a sample line on the speakers</div>
+        </div>
+        <button class="settings-upload-btn settings-control" id="voiceTestBtn">Speak</button>
+      </div>
+    </div>
+
     <!-- Integrations -->
     <div class="settings-section">
       <div class="settings-section-title">Integrations</div>
@@ -402,14 +467,6 @@ function renderSettingsPanel() {
           placeholder="password" value="${settings.navidromePass || ''}">
       </div>
 
-      <div class="settings-row">
-        <div>
-          <div class="settings-label">Ollama URL</div>
-          <div class="settings-desc">Local AI assistant</div>
-        </div>
-        <input type="text" class="settings-input settings-control" id="settingsOllama"
-          placeholder="http://localhost:11434" value="${settings.ollamaUrl || ''}">
-      </div>
     </div>
 
     <div style="display:flex;gap:8px;margin-top:4px;">
@@ -444,6 +501,62 @@ function renderSettingsPanel() {
     await saveSettings({ accentColor: '', cardBackground: '', textColor: '' });
     renderSettingsPanel(); // Refresh pickers to show theme values
   });
+
+  // Voice toggle + test button
+  document.getElementById('voiceOn').addEventListener('click', () => {
+    document.getElementById('voiceOn').classList.add('active');
+    document.getElementById('voiceOff').classList.remove('active');
+  });
+  document.getElementById('voiceOff').addEventListener('click', () => {
+    document.getElementById('voiceOff').classList.add('active');
+    document.getElementById('voiceOn').classList.remove('active');
+  });
+  document.getElementById('voiceTestBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('voiceTestBtn');
+    btn.textContent = 'Speaking…';
+    try {
+      await api('voice/say', { method: 'POST', body: JSON.stringify({ text: "Hello, I'm Bob. If you can hear me, my voice is working." }) });
+    } catch (e) { console.error('[Bob] test failed:', e); }
+    setTimeout(() => { btn.textContent = 'Speak'; }, 2000);
+  });
+
+  // Populate mic + model dropdowns asynchronously (keep saved value selected
+  // even if it isn't in the list right now — e.g. mic temporarily unplugged).
+  (async () => {
+    try {
+      const mics = await api('voice/mics');
+      const sel = document.getElementById('settingsVoiceMic');
+      if (!sel) return;
+      mics.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m.id; opt.textContent = m.label;
+        sel.appendChild(opt);
+      });
+      const saved = settings.voiceMic || '';
+      if (saved && !mics.some(m => m.id === saved)) {
+        const opt = document.createElement('option');
+        opt.value = saved; opt.textContent = saved + ' (unplugged)';
+        sel.appendChild(opt);
+      }
+      sel.value = saved;
+    } catch (e) { console.error('[Bob] mic list failed:', e); }
+  })();
+  (async () => {
+    try {
+      const models = await api('voice/models');
+      const sel = document.getElementById('settingsVoiceModel');
+      if (!sel || !Array.isArray(models)) return;
+      const saved = settings.voiceModel || 'llama3.2:1b';
+      sel.innerHTML = '';
+      if (!models.includes(saved)) models.unshift(saved);
+      models.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m; opt.textContent = m;
+        sel.appendChild(opt);
+      });
+      sel.value = saved;
+    } catch (e) { console.error('[Bob] model list failed:', e); }
+  })();
 
   // Temp unit toggle
   document.getElementById('unitF').addEventListener('click', () => {
@@ -493,6 +606,10 @@ function renderSettingsPanel() {
       navidromeUser:   document.getElementById('settingsNavUser').value.trim(),
       navidromePass:   document.getElementById('settingsNavPass').value,
       ollamaUrl:       document.getElementById('settingsOllama').value.trim(),
+      voiceEnabled:    document.getElementById('voiceOn').classList.contains('active'),
+      voiceWakeWord:   (document.getElementById('settingsWakeWord').value.trim() || 'bob').toLowerCase(),
+      voiceMic:        document.getElementById('settingsVoiceMic').value,
+      voiceModel:      document.getElementById('settingsVoiceModel').value,
     };
     await saveSettings(partial);
 
@@ -585,6 +702,7 @@ function renderSettingsPanel() {
       weatherLat: 29.9691, weatherLon: -95.6972, newsCount: 3,
       navidromeUrl: '', navidromeUser: '', navidromePass: '',
       ollamaUrl: 'http://localhost:11434',
+      voiceEnabled: true, voiceWakeWord: 'bob', voiceMic: '', voiceModel: 'llama3.2:1b',
     });
     // Reset layout to defaults
     layout = normalizeLayout(Object.keys(WIDGET_REGISTRY));
@@ -908,6 +1026,7 @@ function renderWidgetById(id, body) {
     case 'streak':   renderStreak(body); break;
     case 'games':    renderGames(body); break;
     case 'quote':    renderQuote(body); break;
+    case 'alarm':    renderAlarm(body); break;
   }
 }
 
@@ -945,6 +1064,7 @@ function renderClock(container) {
   container.innerHTML = `
     <div class="clock-time" id="clockTime">--:--</div>
     <div class="clock-date" id="clockDate">Loading...</div>
+    <div class="clock-alarm" id="clockAlarm" style="display:none;"></div>
   `;
   updateClock();
 }
@@ -964,6 +1084,418 @@ function updateClock() {
   if (dateEl) {
     dateEl.textContent = `${DAY_NAMES[now.getDay()]}, ${MONTH_NAMES[now.getMonth()]} ${now.getDate()}`;
   }
+  _setAlarmIndicator('clockAlarm');
+}
+
+// ── Alarm (wake-up) ──
+// Config lives server-side in data/alarm.json (kiosk WebKit has no localStorage).
+// The tone is a soft two-note sine chime that fades in from a whisper to a
+// capped peak volume over rampSeconds, then silences itself after
+// autoOffMinutes — loud enough to wake you, never so loud you're forced out of
+// bed just to shut it up.
+
+let alarmCfg = { enabled: false, time: '07:00', volume: 0.3, rampSeconds: 90, autoOffMinutes: 10 };
+let _alarmCfgLoaded = false;
+let _alarmFiredFor = '';    // "date HH:MM" guard so one alarm fires exactly once
+let _alarmSnoozeUntil = 0;  // epoch ms; >0 while snoozing
+let _alarmRinging = false;
+
+async function fetchAlarmCfg() {
+  try {
+    alarmCfg = await api('alarm');
+    _alarmCfgLoaded = true;
+    updateAlarmWidget();
+  } catch (e) { console.error('[Alarm]', e); }
+}
+
+function alarmDisplayTime(t) {
+  const [h, m] = (t || '07:00').split(':').map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+}
+
+// Small annunciator on the clock / clock+weather widgets — visible only when armed.
+function _setAlarmIndicator(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (_alarmSnoozeUntil > Date.now()) {
+    el.style.display = '';
+    el.textContent = `ALM ▸ SNZ ${_snoozeRemainingText()}`;
+  } else if (alarmCfg.enabled) {
+    el.style.display = '';
+    el.textContent = `ALM ▸ ${alarmDisplayTime(alarmCfg.time)}`;
+  } else {
+    el.style.display = 'none';
+  }
+}
+
+function renderAlarm(container) {
+  container.innerHTML = `
+    <div class="alarm-body">
+      <div class="alarm-readout" id="alarmReadout">
+        <div class="alarm-time" id="alarmTime">--:--</div>
+        <div class="alarm-state" id="alarmState">OFF</div>
+      </div>
+      <div class="alarm-actions">
+        <button class="alarm-arm-btn" id="alarmArmBtn">ARM</button>
+        <button class="alarm-set-btn" id="alarmSetBtn">SET</button>
+      </div>
+    </div>
+  `;
+  document.getElementById('alarmReadout').addEventListener('click', openAlarmEditor);
+  document.getElementById('alarmSetBtn').addEventListener('click', openAlarmEditor);
+  document.getElementById('alarmArmBtn').addEventListener('click', async () => {
+    try {
+      alarmCfg = await api('alarm', { method: 'POST', body: JSON.stringify({ enabled: !alarmCfg.enabled }) });
+      if (!alarmCfg.enabled) { _alarmSnoozeUntil = 0; if (_alarmRinging) alarmStopRing(); }
+      updateAlarmWidget();
+    } catch (e) { console.error('[Alarm]', e); }
+  });
+  if (_alarmCfgLoaded) updateAlarmWidget(); else fetchAlarmCfg();
+}
+
+function updateAlarmWidget() {
+  const t = document.getElementById('alarmTime');
+  const s = document.getElementById('alarmState');
+  const b = document.getElementById('alarmArmBtn');
+  if (t) t.textContent = alarmDisplayTime(alarmCfg.time);
+  if (s) {
+    const snoozing = _alarmSnoozeUntil > Date.now();
+    s.textContent = snoozing ? 'SNOOZED' : (alarmCfg.enabled ? 'ARMED' : 'OFF');
+    s.classList.toggle('armed', !!alarmCfg.enabled);
+  }
+  if (b) {
+    b.textContent = alarmCfg.enabled ? 'DISARM' : 'ARM';
+    b.classList.toggle('armed', !!alarmCfg.enabled);
+  }
+}
+
+// ── Alarm editor (compact touch overlay: big steppers, no keyboard) ──
+
+let _alarmEditorBuilt = false;
+let _alarmEdit = { h12: 7, m: 0, pm: false, volume: 0.3, autoOffMinutes: 10 };
+
+function buildAlarmEditor() {
+  if (_alarmEditorBuilt) return;
+  _alarmEditorBuilt = true;
+  const overlay = document.createElement('div');
+  overlay.className = 'alarm-overlay';
+  overlay.id = 'alarmOverlay';
+  overlay.innerHTML = `
+    <div class="alarm-card">
+      <div class="alarm-card-title">SET ALARM</div>
+      <div class="alarm-picker">
+        <div class="alarm-stepper">
+          <button class="alarm-step-btn" data-step="h+">▲</button>
+          <div class="alarm-step-val" id="alarmEditH">7</div>
+          <button class="alarm-step-btn" data-step="h-">▼</button>
+        </div>
+        <div class="alarm-picker-colon">:</div>
+        <div class="alarm-stepper">
+          <button class="alarm-step-btn" data-step="m+">▲</button>
+          <div class="alarm-step-val" id="alarmEditM">00</div>
+          <button class="alarm-step-btn" data-step="m-">▼</button>
+        </div>
+        <button class="alarm-ampm-btn" id="alarmEditAP">AM</button>
+      </div>
+      <div class="alarm-opt-label">Volume · fades in soft, tops out here</div>
+      <div class="alarm-opt-row" id="alarmVolRow">
+        <button data-vol="0.15">SOFT</button>
+        <button data-vol="0.3">MEDIUM</button>
+        <button data-vol="0.5">LOUD</button>
+      </div>
+      <div class="alarm-opt-label">Auto-off · stops by itself, stay in bed</div>
+      <div class="alarm-opt-row" id="alarmOffRow">
+        <button data-off="5">5 MIN</button>
+        <button data-off="10">10 MIN</button>
+        <button data-off="15">15 MIN</button>
+      </div>
+      <div class="alarm-card-actions">
+        <button class="alarm-cancel-btn" id="alarmCancelBtn">CANCEL</button>
+        <button class="alarm-save-btn" id="alarmSaveBtn">SAVE &amp; ARM</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeAlarmEditor(); });
+  document.getElementById('alarmCancelBtn').addEventListener('click', closeAlarmEditor);
+
+  overlay.querySelectorAll('.alarm-step-btn').forEach(btn => btn.addEventListener('click', () => {
+    const s = btn.dataset.step;
+    if (s === 'h+') _alarmEdit.h12 = _alarmEdit.h12 % 12 + 1;
+    if (s === 'h-') _alarmEdit.h12 = (_alarmEdit.h12 + 10) % 12 + 1;
+    // Minutes move in 5-min notches — fast to reach any wake time by touch
+    if (s === 'm+') _alarmEdit.m = (Math.floor(_alarmEdit.m / 5) * 5 + 5) % 60;
+    if (s === 'm-') _alarmEdit.m = (Math.ceil(_alarmEdit.m / 5) * 5 + 55) % 60;
+    renderAlarmEditorVals();
+  }));
+  document.getElementById('alarmEditAP').addEventListener('click', () => {
+    _alarmEdit.pm = !_alarmEdit.pm;
+    renderAlarmEditorVals();
+  });
+  document.getElementById('alarmVolRow').querySelectorAll('button').forEach(btn =>
+    btn.addEventListener('click', () => { _alarmEdit.volume = parseFloat(btn.dataset.vol); renderAlarmEditorVals(); }));
+  document.getElementById('alarmOffRow').querySelectorAll('button').forEach(btn =>
+    btn.addEventListener('click', () => { _alarmEdit.autoOffMinutes = parseInt(btn.dataset.off); renderAlarmEditorVals(); }));
+
+  document.getElementById('alarmSaveBtn').addEventListener('click', async () => {
+    const h24 = (_alarmEdit.h12 % 12) + (_alarmEdit.pm ? 12 : 0);
+    const time = `${String(h24).padStart(2, '0')}:${String(_alarmEdit.m).padStart(2, '0')}`;
+    try {
+      alarmCfg = await api('alarm', { method: 'POST', body: JSON.stringify({
+        time, enabled: true,
+        volume: _alarmEdit.volume,
+        autoOffMinutes: _alarmEdit.autoOffMinutes,
+      })});
+      _alarmFiredFor = '';
+      _alarmSnoozeUntil = 0;
+      updateAlarmWidget();
+      closeAlarmEditor();
+    } catch (e) { console.error('[Alarm]', e); }
+  });
+}
+
+function renderAlarmEditorVals() {
+  set('alarmEditH', String(_alarmEdit.h12));
+  set('alarmEditM', String(_alarmEdit.m).padStart(2, '0'));
+  set('alarmEditAP', _alarmEdit.pm ? 'PM' : 'AM');
+  document.getElementById('alarmVolRow')?.querySelectorAll('button').forEach(b =>
+    b.classList.toggle('active', parseFloat(b.dataset.vol) === _alarmEdit.volume));
+  document.getElementById('alarmOffRow')?.querySelectorAll('button').forEach(b =>
+    b.classList.toggle('active', parseInt(b.dataset.off) === _alarmEdit.autoOffMinutes));
+}
+
+function openAlarmEditor() {
+  buildAlarmEditor();
+  const [h, m] = (alarmCfg.time || '07:00').split(':').map(Number);
+  _alarmEdit = {
+    h12: h % 12 || 12,
+    m: m,
+    pm: h >= 12,
+    volume: Number(alarmCfg.volume) || 0.3,
+    autoOffMinutes: Number(alarmCfg.autoOffMinutes) || 10,
+  };
+  renderAlarmEditorVals();
+  document.getElementById('alarmOverlay').classList.add('visible');
+}
+
+function closeAlarmEditor() {
+  document.getElementById('alarmOverlay')?.classList.remove('visible');
+}
+
+// ── Alarm sound engine (Web Audio) ──
+
+let _alarmCtx = null, _alarmMaster = null, _alarmChimeTimer = null, _alarmOffTimer = null;
+let _alarmPrimed = false;
+
+function _alarmEnsureCtx() {
+  if (!_alarmCtx) _alarmCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (_alarmCtx.state === 'suspended') _alarmCtx.resume().catch(() => {});
+  return _alarmCtx;
+}
+
+// WebKitGTK (the kiosk) allows audio without a user gesture, but desktop
+// browsers used for dev don't — prime the context on any touch once an alarm
+// is in play so the tone can start unattended later.
+document.addEventListener('pointerdown', () => {
+  if (_alarmPrimed || !(alarmCfg.enabled || hasWidget('alarm'))) return;
+  try { _alarmEnsureCtx(); _alarmPrimed = true; } catch (e) { /* no Web Audio */ }
+});
+
+// One gentle two-note chime (C5→E5 sines with slow attack), repeated by a
+// timer while ringing. Loudness comes from the master gain ramp, not the notes.
+function _alarmChime() {
+  const ctx = _alarmCtx;
+  if (!ctx || !_alarmMaster) return;
+  const t0 = ctx.currentTime;
+  [[523.25, 0], [659.25, 0.45]].forEach(([freq, dt]) => {
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    env.gain.setValueAtTime(0.0001, t0 + dt);
+    env.gain.exponentialRampToValueAtTime(1, t0 + dt + 0.08);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dt + 1.4);
+    osc.connect(env).connect(_alarmMaster);
+    osc.start(t0 + dt);
+    osc.stop(t0 + dt + 1.5);
+  });
+}
+
+function alarmStartRing() {
+  if (_alarmRinging) return;
+  let ctx;
+  try { ctx = _alarmEnsureCtx(); } catch (e) { console.error('[Alarm] Web Audio unavailable', e); return; }
+  _alarmRinging = true;
+  _alarmMaster = ctx.createGain();
+  _alarmMaster.connect(ctx.destination);
+  const peak = Math.min(1, Math.max(0.05, Number(alarmCfg.volume) || 0.3));
+  const ramp = Math.max(5, Number(alarmCfg.rampSeconds) || 90);
+  _alarmMaster.gain.setValueAtTime(0.02, ctx.currentTime);
+  _alarmMaster.gain.linearRampToValueAtTime(peak, ctx.currentTime + ramp);
+  _alarmChime();
+  _alarmChimeTimer = setInterval(_alarmChime, 2400);
+  const offMin = Math.max(1, Number(alarmCfg.autoOffMinutes) || 10);
+  _alarmOffTimer = setTimeout(alarmStopRing, offMin * 60000);
+  hideAlarmSnoozeOverlay();
+  showAlarmRingOverlay();
+  updateAlarmWidget();
+}
+
+function alarmStopRing() {
+  if (_alarmChimeTimer) { clearInterval(_alarmChimeTimer); _alarmChimeTimer = null; }
+  if (_alarmOffTimer) { clearTimeout(_alarmOffTimer); _alarmOffTimer = null; }
+  if (_alarmMaster) {
+    const g = _alarmMaster;
+    _alarmMaster = null;
+    try {
+      // Quick fade instead of a hard cut, then release the node
+      g.gain.cancelScheduledValues(_alarmCtx.currentTime);
+      g.gain.setValueAtTime(g.gain.value, _alarmCtx.currentTime);
+      g.gain.linearRampToValueAtTime(0.0001, _alarmCtx.currentTime + 0.3);
+      setTimeout(() => { try { g.disconnect(); } catch (e) {} }, 400);
+    } catch (e) { try { g.disconnect(); } catch (e2) {} }
+  }
+  _alarmRinging = false;
+  hideAlarmRingOverlay();
+  updateAlarmWidget();
+}
+
+// ── Alarm ring overlay (full-screen, big touch targets) ──
+
+let _alarmRingBuilt = false;
+
+function buildAlarmRingOverlay() {
+  if (_alarmRingBuilt) return;
+  _alarmRingBuilt = true;
+  const ov = document.createElement('div');
+  ov.className = 'alarm-ring-overlay';
+  ov.id = 'alarmRingOverlay';
+  ov.innerHTML = `
+    <div class="alarm-ring-inner">
+      <div class="alarm-ring-label">WAKE UP</div>
+      <div class="alarm-ring-time" id="alarmRingTime">--:--</div>
+      <div class="alarm-ring-note">Tap anywhere to stop · quiets by itself in <span id="alarmRingOff">10</span> min</div>
+      <div class="alarm-ring-actions">
+        <button class="alarm-snooze-btn" id="alarmSnoozeBtn">SNOOZE 5 MIN</button>
+        <button class="alarm-stop-btn" id="alarmStopBtn">STOP</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(ov);
+  // Tap ANYWHERE on the wake screen to stop — only the snooze button is
+  // special-cased so it can snooze instead (its click bubbles up here too).
+  ov.addEventListener('click', (e) => {
+    if (e.target.closest && e.target.closest('#alarmSnoozeBtn')) return;
+    _alarmSnoozeUntil = 0;
+    alarmStopRing();
+  });
+  document.getElementById('alarmSnoozeBtn').addEventListener('click', () => {
+    _alarmSnoozeUntil = Date.now() + 5 * 60000;
+    alarmStopRing();
+    showAlarmSnoozeOverlay();
+  });
+}
+
+function _alarmRingClock() {
+  const el = document.getElementById('alarmRingTime');
+  if (!el) return;
+  const n = new Date();
+  el.textContent = `${n.getHours() % 12 || 12}:${String(n.getMinutes()).padStart(2, '0')}`;
+}
+
+function showAlarmRingOverlay() {
+  buildAlarmRingOverlay();
+  _alarmRingClock();
+  const off = document.getElementById('alarmRingOff');
+  if (off) off.textContent = alarmCfg.autoOffMinutes;
+  // If the idle/clock screen is up (it will be, at wake time), get past it
+  if (typeof hideIdleScreen === 'function') hideIdleScreen();
+  document.getElementById('alarmRingOverlay').classList.add('visible');
+}
+
+function hideAlarmRingOverlay() {
+  document.getElementById('alarmRingOverlay')?.classList.remove('visible');
+}
+
+// ── Snooze countdown screen ──
+// Shown after tapping SNOOZE: a dim screen with a live countdown until the
+// alarm rings again. Tapping anywhere just hides it (the snooze stays armed —
+// a sleepy accidental tap must not kill the wake-up); STOP ALARM cancels.
+
+let _alarmSnoozeBuilt = false;
+
+function buildAlarmSnoozeOverlay() {
+  if (_alarmSnoozeBuilt) return;
+  _alarmSnoozeBuilt = true;
+  const ov = document.createElement('div');
+  ov.className = 'alarm-snooze-overlay';
+  ov.id = 'alarmSnoozeOverlay';
+  ov.innerHTML = `
+    <div class="alarm-ring-inner">
+      <div class="alarm-snooze-label">SNOOZING</div>
+      <div class="alarm-snooze-count" id="alarmSnoozeCount">5:00</div>
+      <div class="alarm-ring-note">Rings again at zero · tap anywhere to hide</div>
+      <div class="alarm-ring-actions">
+        <button class="alarm-stop-btn" id="alarmSnoozeCancelBtn">STOP ALARM</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(ov);
+  ov.addEventListener('click', (e) => {
+    if (e.target.closest && e.target.closest('#alarmSnoozeCancelBtn')) return;
+    hideAlarmSnoozeOverlay();
+  });
+  document.getElementById('alarmSnoozeCancelBtn').addEventListener('click', () => {
+    _alarmSnoozeUntil = 0;
+    hideAlarmSnoozeOverlay();
+    updateAlarmWidget();
+  });
+}
+
+function showAlarmSnoozeOverlay() {
+  buildAlarmSnoozeOverlay();
+  _updateSnoozeDisplays();
+  document.getElementById('alarmSnoozeOverlay').classList.add('visible');
+}
+
+function hideAlarmSnoozeOverlay() {
+  document.getElementById('alarmSnoozeOverlay')?.classList.remove('visible');
+}
+
+function _snoozeRemainingText() {
+  const ms = Math.max(0, _alarmSnoozeUntil - Date.now());
+  const s = Math.ceil(ms / 1000);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+// Ticked once a second by checkAlarm() while snoozing — keeps the snooze
+// screen, the alarm widget state line, and the clock annunciators counting down.
+function _updateSnoozeDisplays() {
+  const txt = _snoozeRemainingText();
+  const count = document.getElementById('alarmSnoozeCount');
+  if (count) count.textContent = txt;
+  const state = document.getElementById('alarmState');
+  if (state) state.textContent = `SNZ ${txt}`;
+}
+
+// Ticks every second from startUpdates(). Always on — an armed alarm must
+// still ring even if the widget was later removed from the layout.
+function checkAlarm() {
+  if (_alarmRinging) { _alarmRingClock(); return; }
+  if (_alarmSnoozeUntil) {
+    if (Date.now() >= _alarmSnoozeUntil) { _alarmSnoozeUntil = 0; alarmStartRing(); }
+    else _updateSnoozeDisplays();
+    return;
+  }
+  if (!alarmCfg.enabled) return;
+  const now = new Date();
+  const cur = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  if (cur !== alarmCfg.time) return;
+  const key = `${now.toDateString()} ${cur}`;
+  if (_alarmFiredFor === key) return;
+  _alarmFiredFor = key;
+  alarmStartRing();
 }
 
 // ── Weather (real data from Flask) ──
@@ -1027,6 +1559,7 @@ function renderClockWeather(container) {
         </div>
         <div class="clock-time cw-sm-time" id="cwTime">--:--</div>
         <div class="clock-date cw-sm-date" id="cwDate">Loading...</div>
+        <div class="clock-alarm" id="cwAlarm" style="display:none;"></div>
       </div>
     `;
   } else {
@@ -1048,6 +1581,7 @@ function renderClockWeather(container) {
         <div class="cw-stacked-clock">
           <div class="clock-time" id="cwTime">--:--</div>
           <div class="clock-date" id="cwDate">Loading...</div>
+          <div class="clock-alarm" id="cwAlarm" style="display:none;"></div>
         </div>
       </div>
     `;
@@ -1069,6 +1603,7 @@ function updateClockWeather() {
   if (dateEl) {
     dateEl.textContent = `${DAY_NAMES[now.getDay()]}, ${MONTH_NAMES[now.getMonth()]} ${now.getDate()}`;
   }
+  _setAlarmIndicator('cwAlarm');
 }
 
 async function fetchClockWeather() {
@@ -1131,7 +1666,7 @@ function renderMusic(container) {
   document.getElementById('prevBtn').addEventListener('click', musicPrev);
   document.getElementById('nextBtn').addEventListener('click', musicNext);
   document.getElementById('musicProgressBar').addEventListener('click', (e) => {
-    if (!musicAudio) return;
+    if (!musicAudio || !isFinite(musicAudio.duration)) return;
     const rect = e.currentTarget.getBoundingClientRect();
     musicAudio.currentTime = ((e.clientX - rect.left) / rect.width) * musicAudio.duration;
   });
@@ -1272,6 +1807,13 @@ function renderSensors(container) {
   fetchSensors();
 }
 
+// Dim the readouts — they're the last values before the data stopped flowing
+function markSensorsOffline() {
+  set('sensorStatus', '⚠ Sensor offline');
+  document.getElementById('sensorStatus')?.classList.add('offline');
+  document.querySelector('#widget-body-sensors .sensor-rows')?.classList.add('stale');
+}
+
 async function fetchSensors() {
   try {
     const data = await api('sensors');
@@ -1279,11 +1821,11 @@ async function fetchSensors() {
     const unit = useFahrenheit ? '°F' : '°C';
 
     if (data.error) {
-      set('sensorStatus', '⚠ Sensor offline');
-      document.getElementById('sensorStatus')?.classList.add('offline');
+      markSensorsOffline();
       return;
     }
     document.getElementById('sensorStatus')?.classList.remove('offline');
+    document.querySelector('#widget-body-sensors .sensor-rows')?.classList.remove('stale');
 
     const mainTemp  = useFahrenheit ? data.temperature_f : data.temperature;
     const altTemp   = useFahrenheit ? data.temperature   : data.temperature_f;
@@ -1308,6 +1850,8 @@ async function fetchSensors() {
     set('sensorStatus', `${sht} · ${bmp}`);
   } catch (e) {
     console.error('[Sensors]', e);
+    // Fetch itself failed — the readings on screen are stale, say so
+    markSensorsOffline();
   }
 }
 
@@ -1346,6 +1890,11 @@ async function fetchDevices(container) {
   try {
     const devices = await api('devices');
     const list = container.querySelector('#deviceList') || container;
+
+    if (!devices.length) {
+      list.innerHTML = '<div class="news-loading">No devices yet — add one in Settings</div>';
+      return;
+    }
 
     list.innerHTML = devices.map(d => {
       const isKasa = d.kasaIp && d.kasaIp.trim();
@@ -1419,6 +1968,9 @@ async function fetchDevices(container) {
 
   } catch (e) {
     console.error('[Devices]', e);
+    const list = container.querySelector('#deviceList') || container;
+    list.innerHTML = '<div class="news-loading">Devices unavailable — retrying…</div>';
+    setTimeout(() => { if (container.isConnected) fetchDevices(container); }, 15000);
   }
 }
 
@@ -1743,10 +2295,15 @@ function renderQuote(container) {
   `;
   document.getElementById('quoteRefreshBtn').addEventListener('click', async () => {
     const btn = document.getElementById('quoteRefreshBtn');
+    if (btn.classList.contains('refreshing')) return; // refresh is slow — ignore double-taps
     btn.classList.add('refreshing');
-    await api('quote/refresh', { method: 'POST', body: '{}' });
-    await loadQuoteData();
-    btn.classList.remove('refreshing');
+    try {
+      await api('quote/refresh', { method: 'POST', body: '{}' });
+      await loadQuoteData();
+    } finally {
+      // Always stop the spinner — a failed fetch must not leave it running forever
+      btn.classList.remove('refreshing');
+    }
   });
   loadQuoteData();
 }
@@ -1885,65 +2442,83 @@ async function fetchFreebies(kind) {
 
 // ── Voice (Web Speech API) ──
 
-function renderVoice(container) {
-  const hasSpeech = 'webkitSpeechRecognition' in window || 'SpeechRecognition' in window;
+// ── Bob — voice assistant ──
+// The whole pipeline (wake word → speech-to-text → Ollama → text-to-speech)
+// runs server-side in voice_assistant.py; this widget is only its status
+// instrument. Tapping the ring is push-to-talk (same as saying the wake word).
 
+const VOICE_STATES = {
+  starting:  { label: 'INIT',      hint: 'Starting up…' },
+  off:       { label: 'OFF',       hint: 'Enable Bob in Settings' },
+  'no-mic':  { label: 'NO MIC',    hint: 'Plug in a USB microphone' },
+  idle:      { label: 'STANDBY',   hint: '' },   // hint filled with wake word at render
+  listening: { label: 'LISTENING', hint: 'Speak now' },
+  thinking:  { label: 'WORKING',   hint: 'Thinking…' },
+  speaking:  { label: 'REPLYING',  hint: '' },
+  error:     { label: 'FAULT',     hint: '' },
+};
+
+let _voiceStatus = null;
+
+function renderVoice(container) {
   container.innerHTML = `
     <div class="voice-center">
-      <div class="voice-circle" id="voiceBtn">\u{1F3A4}</div>
-      <div class="voice-hint" id="voiceHint">${hasSpeech ? 'Tap to speak' : 'Speech not supported'}</div>
-      <div class="voice-transcript" id="voiceTranscript"></div>
+      <div class="voice-ring" id="voiceRing" data-state="starting">
+        <span class="voice-name">BOB</span>
+      </div>
+      <div class="voice-state" id="voiceState">INIT</div>
+      <div class="voice-heard" id="voiceHeard"></div>
+      <div class="voice-reply" id="voiceReply"></div>
     </div>
   `;
-
-  if (!hasSpeech) return;
-
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const recognition = new SpeechRecognition();
-  recognition.continuous = false;
-  recognition.interimResults = true;
-  recognition.lang = 'en-US';
-
-  const btn = document.getElementById('voiceBtn');
-  const hint = document.getElementById('voiceHint');
-  const transcript = document.getElementById('voiceTranscript');
-  let listening = false;
-
-  btn.addEventListener('click', () => {
-    if (listening) {
-      recognition.stop();
-      return;
-    }
-    listening = true;
-    btn.classList.add('listening');
-    hint.textContent = 'Listening...';
-    transcript.textContent = '';
-    recognition.start();
+  document.getElementById('voiceRing').addEventListener('click', () => {
+    api('voice/trigger', { method: 'POST' }).catch(e => console.error('[Bob]', e));
   });
-
-  recognition.onresult = (event) => {
-    let text = '';
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      text += event.results[i][0].transcript;
-    }
-    transcript.textContent = text;
-  };
-
-  recognition.onend = () => {
-    listening = false;
-    btn.classList.remove('listening');
-    hint.textContent = 'Tap to speak';
-  };
-
-  recognition.onerror = (event) => {
-    listening = false;
-    btn.classList.remove('listening');
-    hint.textContent = 'Tap to speak';
-    if (event.error !== 'no-speech') {
-      transcript.textContent = `Error: ${event.error}`;
-    }
-  };
+  updateVoiceWidget();
 }
+
+function updateVoiceWidget() {
+  const ring = document.getElementById('voiceRing');
+  if (!ring || !_voiceStatus) return;
+  const st = _voiceStatus;
+  const meta = VOICE_STATES[st.state] || VOICE_STATES.error;
+  ring.dataset.state = st.state;
+  const wake = settings.voiceWakeWord || 'bob';
+  const hint = st.state === 'idle'
+    ? `Say “${wake}” or tap`
+    : (st.error || meta.hint);
+  set('voiceState', escapeHtml(meta.label));
+  set('voiceHeard', st.heard ? '“' + escapeHtml(st.heard) + '”' : escapeHtml(hint));
+  set('voiceReply', escapeHtml(st.reply || ''));
+}
+
+// Bob's music tool queues commands server-side; the kiosk executes them here
+// because the audio element lives in the browser. Poll runs globally (not per
+// widget) so music control works even if the Bob widget isn't on the dashboard.
+function runVoiceCommand(cmd) {
+  if (cmd.type !== 'music') return;
+  if (!document.getElementById('playBtn')) return; // music widget not on screen
+  if (cmd.action === 'play') {
+    if (musicAudio && musicAudio.paused) musicTogglePlay();
+    else if (!musicAudio && musicQueue.length) { loadMusicTrack(musicIndex); musicAudio && musicAudio.play(); }
+  } else if (cmd.action === 'pause') {
+    if (musicAudio && !musicAudio.paused) musicTogglePlay();
+  } else if (cmd.action === 'next' && musicQueue.length) {
+    musicNext();
+  } else if (cmd.action === 'previous' && musicQueue.length) {
+    musicPrev();
+  }
+}
+
+async function pollVoiceStatus() {
+  try {
+    _voiceStatus = await api('voice/status?pop=1');
+  } catch (e) { return; }
+  (_voiceStatus.commands || []).forEach(runVoiceCommand);
+  updateVoiceWidget();
+}
+setInterval(pollVoiceStatus, 1500);
+pollVoiceStatus();
 
 // ═══════════════════════════════════════════
 //  Update Loop
@@ -1988,6 +2563,10 @@ function startUpdates() {
   // Always on (not gated by a widget) so it works on any layout.
   pollIncomingTasks();
   updateIntervals.push(setInterval(pollIncomingTasks, 15000));
+
+  // Alarm — every second, always on (an armed alarm rings on any layout)
+  if (!_alarmCfgLoaded) fetchAlarmCfg();
+  updateIntervals.push(setInterval(checkAlarm, 1000));
 
   // Uptime — every 10 seconds
   updateIntervals.push(setInterval(() => {

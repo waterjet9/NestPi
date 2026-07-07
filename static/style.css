@@ -486,10 +486,11 @@ html, body {
   border-radius: var(--radius-sm);
   flex-shrink: 0;
   object-fit: cover;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+  border: 1px solid var(--border-card);
 }
 .music-art-placeholder {
-  background: linear-gradient(135deg, var(--accent), var(--teal));
+  background: var(--accent-soft);
+  color: var(--accent);
   display: flex; align-items: center; justify-content: center;
   font-size: 22px;
 }
@@ -511,7 +512,7 @@ html, body {
 }
 .music-progress-fill {
   height: 100%; width: 0%;
-  background: linear-gradient(90deg, var(--accent), var(--teal));
+  background: var(--accent);
   border-radius: 2px;
   transition: width 0.3s linear;
 }
@@ -574,6 +575,8 @@ html, body {
 .sensor-unit { font-size: 10px; font-weight: 400; color: var(--text-dim); }
 .sensor-status-line { font-size: 10px; color: var(--text-dim); margin-top: 4px; text-align: right; transition: color 0.2s ease; }
 .sensor-status-line.offline { color: var(--coral); font-weight: 600; }
+/* Offline sensor: readouts are stale, dim them so they don't read as live */
+.sensor-rows.stale .sensor-row-val { color: var(--text-dim); }
 .sensor-row-valgroup { display: flex; align-items: center; gap: 8px; min-width: 0; }
 /* Trend note yields first when the row is tight — the label and value never truncate */
 .sensor-humid-trend {
@@ -1014,47 +1017,75 @@ html, body {
 }
 .epic-got-btn:hover { opacity: 0.85; }
 
-/* ── Voice ── */
+/* ── Voice — Bob (flat instrument ring; border color = pipeline state) ── */
 .voice-center {
   display: flex; flex-direction: column;
   align-items: center; justify-content: center; flex: 1;
+  gap: calc(5px * var(--widget-scale, 1));
+  min-height: 0;
 }
-.voice-circle {
-  width: 60px; height: 60px;
+.voice-ring {
+  width: calc(58px * var(--widget-scale, 1));
+  height: calc(58px * var(--widget-scale, 1));
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--accent), #e8832a);
+  border: 1px solid var(--border-card);
   display: flex; align-items: center; justify-content: center;
-  font-size: 32px; cursor: pointer;
-  transition: var(--transition);
-  box-shadow: 0 4px 24px rgba(255, 180, 84, 0.2);
-  position: relative;
+  cursor: pointer; position: relative;
+  transition: border-color 0.3s ease;
+  flex-shrink: 0;
 }
-.voice-circle::before {
+.voice-ring::before {
+  /* outer hairline — doubles as the listening pulse */
   content: '';
-  position: absolute; inset: -8px;
+  position: absolute; inset: -6px;
   border-radius: 50%;
-  border: 2px solid rgba(255, 180, 84, 0.15);
-  transition: var(--transition);
+  border: 1px solid transparent;
+  transition: border-color 0.3s ease;
 }
-.voice-circle:hover { transform: scale(1.05); }
-.voice-circle:hover::before {
-  inset: -14px; border-color: rgba(255, 180, 84, 0.25);
+.voice-name {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: calc(17px * var(--widget-scale, 1));
+  letter-spacing: 0.16em;
+  margin-right: -0.16em;
+  color: var(--text-secondary);
 }
-.voice-circle.listening {
-  animation: voicePulse 1.5s ease-in-out infinite;
+.voice-ring[data-state="idle"]      { border-color: var(--accent); }
+.voice-ring[data-state="idle"] .voice-name { color: var(--text-primary); }
+.voice-ring[data-state="listening"] { border-color: var(--teal); animation: voiceListenPulse 1.2s ease-in-out infinite; }
+.voice-ring[data-state="listening"]::before { border-color: var(--teal); }
+.voice-ring[data-state="thinking"]  { border-color: var(--accent); border-style: dashed; }
+.voice-ring[data-state="speaking"]  { border-color: var(--green); }
+.voice-ring[data-state="speaking"]::before { border-color: var(--green-glow); }
+.voice-ring[data-state="no-mic"],
+.voice-ring[data-state="error"]     { border-color: var(--coral); }
+.voice-ring[data-state="off"]       { opacity: 0.45; }
+@keyframes voiceListenPulse {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.06); }
 }
-@keyframes voicePulse {
-  0%, 100% { box-shadow: 0 4px 24px rgba(255, 180, 84, 0.2); }
-  50% { box-shadow: 0 4px 48px rgba(255, 180, 84, 0.4), 0 0 80px rgba(255, 180, 84, 0.15); }
+.voice-state {
+  font-family: var(--font-mono);
+  font-size: calc(10px * var(--widget-scale, 1));
+  letter-spacing: 0.14em;
+  color: var(--text-dim);
 }
-.voice-hint {
-  text-align: center; font-size: 13px;
-  color: var(--text-dim); margin-top: 12px;
+.voice-heard {
+  font-size: calc(11px * var(--widget-scale, 1));
+  color: var(--text-secondary);
+  font-style: italic; text-align: center;
+  max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.voice-transcript {
-  text-align: center; font-size: 14px;
-  color: var(--text-secondary); margin-top: 8px;
-  min-height: 20px; font-style: italic;
+.voice-reply {
+  font-size: calc(11px * var(--widget-scale, 1));
+  color: var(--text-primary);
+  text-align: center;
+  max-width: 100%;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
 }
 
 /* ── Add Widget Panel ── */
@@ -1519,13 +1550,7 @@ html, body {
   background: rgba(230, 110, 65, 0.35);
 }
 
-[data-theme="night"] .voice-circle {
-  background: linear-gradient(135deg, var(--accent), #5a3a10);
-  box-shadow: none;
-}
-[data-theme="night"] .voice-circle::before {
-  border-color: rgba(138, 106, 26, 0.06);
-}
+/* Bob's ring inherits night-ops red automatically via theme variables. */
 
 [data-theme="night"] .sensor-row { border-bottom-color: rgba(255,255,255,0.02); }
 [data-theme="night"] .device-row { background: rgba(255,255,255,0.01); }
@@ -1844,4 +1869,232 @@ html, body {
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 0.82em; font-weight: 700;
+}
+
+/* ═══════════════════════════════════════════
+   Alarm widget + editor + ring screen
+   ═══════════════════════════════════════════ */
+
+/* Widget body */
+.alarm-body {
+  display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 6px; flex: 1;
+}
+.alarm-readout { text-align: center; cursor: pointer; }
+.alarm-time {
+  font-family: var(--font-mono);
+  font-size: calc(32px * var(--base-scale) * var(--widget-scale));
+  font-weight: 600; line-height: 1.1;
+  color: var(--text-primary);
+}
+.alarm-state {
+  font-family: var(--font-mono);
+  font-size: 11px; font-weight: 600;
+  letter-spacing: 1.5px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+.alarm-state.armed { color: var(--accent); }
+.alarm-actions { display: flex; gap: 8px; margin-top: 6px; }
+.alarm-arm-btn, .alarm-set-btn {
+  min-width: 68px;
+  padding: 9px 14px;
+  font-family: var(--font-mono);
+  font-size: 12px; font-weight: 600;
+  letter-spacing: 1px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-card);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s, background 0.2s;
+}
+.alarm-arm-btn:hover, .alarm-set-btn:hover { border-color: var(--accent); color: var(--accent); }
+.alarm-arm-btn.armed { background: var(--accent); border-color: var(--accent); color: #1a1205; }
+
+/* Armed annunciator on the clock widgets */
+.clock-alarm {
+  font-family: var(--font-mono);
+  font-size: 12px; font-weight: 600;
+  letter-spacing: 1.2px;
+  color: var(--accent);
+  margin-top: 4px;
+}
+
+/* Set-alarm overlay — big touch steppers, no keyboard */
+.alarm-overlay {
+  display: none; position: fixed; inset: 0;
+  background: rgba(0, 0, 0, 0.78);
+  z-index: 10002;
+  align-items: center; justify-content: center;
+  padding: 24px;
+}
+.alarm-overlay.visible { display: flex; }
+.alarm-card {
+  width: min(420px, 92vw);
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-lg);
+  padding: 22px;
+}
+.alarm-card-title {
+  font-family: var(--font-mono);
+  font-size: 12px; font-weight: 600;
+  letter-spacing: 2px;
+  color: var(--accent);
+  margin-bottom: 16px;
+}
+.alarm-picker {
+  display: flex; align-items: center; justify-content: center;
+  gap: 10px; margin-bottom: 16px;
+}
+.alarm-stepper { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.alarm-step-btn {
+  width: 64px; height: 46px;
+  font-size: 17px; line-height: 1;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-card);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s;
+}
+.alarm-step-btn:active { border-color: var(--accent); color: var(--accent); }
+.alarm-step-val {
+  font-family: var(--font-mono);
+  font-size: 40px; font-weight: 600;
+  min-width: 64px; text-align: center;
+  color: var(--text-primary);
+}
+.alarm-picker-colon {
+  font-family: var(--font-mono);
+  font-size: 40px; color: var(--text-dim);
+}
+.alarm-ampm-btn {
+  width: 60px; height: 46px;
+  margin-left: 4px;
+  font-family: var(--font-mono);
+  font-size: 15px; font-weight: 600;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-card);
+  background: var(--bg-surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.alarm-opt-label {
+  font-family: var(--font-mono);
+  font-size: 10px; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 1px;
+  color: var(--text-dim);
+  margin: 12px 0 6px;
+}
+.alarm-opt-row { display: flex; gap: 8px; }
+.alarm-opt-row button {
+  flex: 1;
+  padding: 12px 0;
+  font-family: var(--font-mono);
+  font-size: 12px; font-weight: 600;
+  letter-spacing: 1px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-card);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s, background 0.2s;
+}
+.alarm-opt-row button.active {
+  background: var(--accent); border-color: var(--accent); color: #1a1205;
+}
+.alarm-card-actions { display: flex; gap: 8px; margin-top: 20px; }
+.alarm-cancel-btn {
+  flex: 1;
+  padding: 13px;
+  font-size: 14px; font-weight: 600;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-card);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.alarm-save-btn {
+  flex: 2;
+  padding: 13px;
+  font-size: 14px; font-weight: 600;
+  border-radius: var(--radius-md);
+  border: none;
+  background: var(--accent);
+  color: #1a1205;
+  cursor: pointer;
+}
+.alarm-save-btn:active { transform: scale(0.98); }
+
+/* Ring screen — must sit above the idle clock (10000) and morning popup (10001) */
+.alarm-ring-overlay {
+  display: none; position: fixed; inset: 0;
+  background: rgba(11, 15, 20, 0.96);
+  z-index: 10003;
+  align-items: center; justify-content: center;
+}
+.alarm-ring-overlay.visible { display: flex; }
+.alarm-ring-inner { text-align: center; padding: 24px; }
+.alarm-ring-label {
+  font-family: var(--font-display);
+  font-size: 28px; font-weight: 700;
+  letter-spacing: 8px;
+  color: var(--accent);
+}
+.alarm-ring-time {
+  font-family: var(--font-mono);
+  font-size: 96px; font-weight: 600;
+  line-height: 1.1;
+  color: var(--text-primary);
+  margin: 6px 0 4px;
+}
+.alarm-ring-note {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 28px;
+}
+.alarm-ring-actions { display: flex; gap: 14px; justify-content: center; }
+.alarm-snooze-btn, .alarm-stop-btn {
+  padding: 18px 30px;
+  font-family: var(--font-mono);
+  font-size: 16px; font-weight: 600;
+  letter-spacing: 1px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.alarm-snooze-btn {
+  border: 1px solid var(--border-card);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+.alarm-stop-btn {
+  border: none;
+  background: var(--accent);
+  color: #1a1205;
+}
+.alarm-stop-btn:active, .alarm-snooze-btn:active { transform: scale(0.97); }
+
+/* Snooze countdown screen — dimmer than the ring screen; tap-through-safe
+   (any tap just hides it, the snooze stays armed) */
+.alarm-snooze-overlay {
+  display: none; position: fixed; inset: 0;
+  background: rgba(11, 15, 20, 0.9);
+  z-index: 10003;
+  align-items: center; justify-content: center;
+}
+.alarm-snooze-overlay.visible { display: flex; }
+.alarm-snooze-label {
+  font-family: var(--font-display);
+  font-size: 22px; font-weight: 700;
+  letter-spacing: 8px;
+  color: var(--text-secondary);
+}
+.alarm-snooze-count {
+  font-family: var(--font-mono);
+  font-size: 110px; font-weight: 600;
+  line-height: 1.1;
+  color: var(--accent);
+  margin: 6px 0 4px;
 }
