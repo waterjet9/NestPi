@@ -1151,28 +1151,61 @@ def music_stream(song_id):
     url, err = _subsonic_url("stream", f"id={song_id}&maxBitRate=192&format=mp3")
     if err:
         return jsonify({"error": err}), 400
+    # Forward any Range header so the browser's <audio> element can seek.
+    fwd = {}
+    if request.headers.get("Range"):
+        fwd["Range"] = request.headers["Range"]
     try:
-        with requests.get(url, stream=True, timeout=10) as upstream:
-            return Response(
-                stream_with_context(upstream.iter_content(chunk_size=8192)),
-                content_type=upstream.headers.get("Content-Type", "audio/mpeg"),
-            )
+        upstream = requests.get(url, headers=fwd, stream=True, timeout=10)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+    # NOTE: do not use a `with` block here — it would close the upstream
+    # connection before Flask lazily iterates the generator, leaving an
+    # empty body. The generator owns the connection and closes it when done.
+    def generate():
+        try:
+            for chunk in upstream.iter_content(chunk_size=8192):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
+
+    resp_headers = {"Accept-Ranges": "bytes"}
+    for h in ("Content-Length", "Content-Range"):
+        if h in upstream.headers:
+            resp_headers[h] = upstream.headers[h]
+    return Response(
+        stream_with_context(generate()),
+        status=upstream.status_code,
+        content_type=upstream.headers.get("Content-Type", "audio/mpeg"),
+        headers=resp_headers,
+    )
+
 @app.route("/api/music/cover/<cover_id>")
 def music_cover(cover_id):
-    url, err = _subsonic_url("getCoverArt", f"id={cover_id}&size=120")
+    url, err = _subsonic_url("getCoverArt", f"id={cover_id}&size=300")
     if err:
         return jsonify({"error": err}), 400
     try:
-        with requests.get(url, stream=True, timeout=6) as upstream:
-            return Response(
-                stream_with_context(upstream.iter_content(chunk_size=4096)),
-                content_type=upstream.headers.get("Content-Type", "image/jpeg"),
-            )
+        upstream = requests.get(url, stream=True, timeout=6)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+    # Same lifetime concern as music_stream: the generator, not a `with`
+    # block, must keep the upstream connection alive during streaming.
+    def generate():
+        try:
+            for chunk in upstream.iter_content(chunk_size=4096):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
+
+    return Response(
+        stream_with_context(generate()),
+        content_type=upstream.headers.get("Content-Type", "image/jpeg"),
+    )
 
 
 # ── Streak Counter ──
