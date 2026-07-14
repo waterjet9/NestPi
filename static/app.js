@@ -940,11 +940,104 @@ function renderDashboard() {
     grid.appendChild(el);
   });
 
+  // Pin row heights before content renders so widgets paint into
+  // correctly-sized cells (sizing only needs the spans set above).
+  sizeGridRows();
+
   // Render each widget's content
   renderAllWidgets();
   startUpdates();
   setupAutoresize();
 }
+
+// ═══════════════════════════════════════════
+//  Grid row sizing — uniform rows, pinned in px
+// ═══════════════════════════════════════════
+//
+// The CSS fallback is grid-auto-rows: minmax(110px, 1fr), but fr rows are only
+// stable while the grid's height is definite AND no widget's intrinsic content
+// outgrows its cell. The grid takes its height from flex-basis (its own
+// content), so one long news/task list makes the grid taller than the screen,
+// the fr rows go content-sized (uneven), and the --widget-scale observer then
+// scales fonts up because the row grew — feeding the growth back until text
+// clips. So after every render (and on resize) we compute how many rows the
+// layout occupies and pin grid-auto-rows to an explicit pixel height that
+// exactly fills the visible area. Content can no longer influence row height:
+// rows stay uniform, and dense layouts degrade to scrolling at the 110px floor.
+
+const GRID_MIN_ROW_H = 110; // keep in sync with the CSS minmax() floor
+
+// Sparse row-flow auto-placement (what the browser does), just to count how
+// many rows the items occupy. cols/rows are the widget spans.
+function _countGridRows(items, colCount) {
+  const occ = []; // occ[row][col] = true when taken
+  let curR = 0, curC = 0;
+  for (const it of items) {
+    const w = Math.min(Math.max(it.cols, 1), colCount);
+    const h = Math.max(it.rows, 1);
+    let r = curR, c = curC;
+    for (;;) {
+      if (c + w > colCount) { r += 1; c = 0; continue; }
+      let free = true;
+      for (let dr = 0; dr < h && free; dr++) {
+        const row = occ[r + dr];
+        if (!row) continue;
+        for (let dc = 0; dc < w; dc++) {
+          if (row[c + dc]) { free = false; break; }
+        }
+      }
+      if (free) break;
+      c += 1;
+    }
+    for (let dr = 0; dr < h; dr++) {
+      if (!occ[r + dr]) occ[r + dr] = [];
+      for (let dc = 0; dc < w; dc++) occ[r + dr][c + dc] = true;
+    }
+    curR = r;
+    curC = c + w;
+  }
+  return occ.length;
+}
+
+function sizeGridRows() {
+  const grid = document.getElementById('widgetGrid');
+  const area = grid && grid.parentElement;
+  if (!grid || !area) return;
+  // ≤500px-tall screens use the media query's minmax(110px, auto) — that
+  // branch deliberately lets rows grow to content and scrolls, because
+  // nothing useful fits when the viewport is split into thirds. Pinning
+  // there would cram tall widgets into ~130px cells.
+  if (!grid.children.length || window.matchMedia('(max-height: 500px)').matches) {
+    grid.style.gridAutoRows = '';
+    return;
+  }
+
+  const cs = getComputedStyle(grid);
+  const gap = parseFloat(cs.rowGap) || 8;
+  // Computed grid-template-columns resolves repeat(auto-fill, …) to the used
+  // px track list; count tracks there, with an arithmetic fallback matching
+  // the CSS minmax(170px, 1fr) column definition.
+  const colCount = (cs.gridTemplateColumns.match(/px/g) || []).length ||
+    Math.max(1, Math.floor((grid.clientWidth + gap) / (170 + gap)));
+
+  const items = Array.from(grid.children).map(el => ({
+    cols: parseInt(el.dataset.cols, 10) || 1,
+    rows: parseInt(el.dataset.rows, 10) || 1,
+  }));
+  const rows = _countGridRows(items, colCount);
+
+  const acs = getComputedStyle(area);
+  const availH = area.clientHeight
+    - (parseFloat(acs.paddingTop) || 0) - (parseFloat(acs.paddingBottom) || 0);
+  if (rows <= 0 || availH <= 0) return;
+
+  const rowH = Math.max(GRID_MIN_ROW_H, Math.floor((availH - (rows - 1) * gap) / rows));
+  const px = rowH + 'px';
+  if (grid.style.gridAutoRows !== px) grid.style.gridAutoRows = px;
+}
+
+// Re-pin on viewport changes (VNC/RDP connects resize the kiosk display).
+window.addEventListener('resize', () => requestAnimationFrame(sizeGridRows));
 
 // ═══════════════════════════════════════════
 //  Autoresize — widgets scale their content with their size

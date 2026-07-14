@@ -167,18 +167,22 @@ html, body {
 }
 .widget-area::-webkit-scrollbar { display: none; }
 
-/* Auto-fill: rows stretch (1fr) so widgets grow to fill the full screen height
-   with no empty band. minmax keeps a floor so very dense layouts degrade to
-   scrolling instead of squashing. The per-widget ResizeObserver scales hero
-   text/icons up to match the larger islands.
+/* Rows fill the full screen height with no empty band, and degrade to
+   scrolling (not squashing) when the layout is dense. The per-widget
+   ResizeObserver scales hero text/icons up to match the larger islands.
 
-   IMPORTANT: the grid fills via `flex: 1 0 auto` inside the flex-column
-   .widget-area — NOT a percentage `min-height: 100%`. WebKitGTK (the kiosk's
-   PyWebView renderer) collapses `minmax(_, 1fr)` rows into thin horizontal
-   strips on any relayout (a popup paint, an RDP/VNC connect resizing the
-   display) when the grid's height comes from a percentage, because that height
-   is indefinite during track sizing. A flex-resolved height is definite, so
-   the 1fr rows stay stable across relayouts. */
+   IMPORTANT: sizeGridRows() in app.js pins grid-auto-rows to an explicit
+   pixel height (recomputed on render/resize) — the minmax(110px, 1fr) below
+   is only the no-JS fallback, and 110px must stay in sync with
+   GRID_MIN_ROW_H. fr rows cannot be trusted here: the grid's height comes
+   from flex-basis (its own content), so any widget whose intrinsic content
+   outgrows its cell (a long news/task list) makes the grid taller than the
+   screen, turns the fr rows content-sized (uneven), and the --widget-scale
+   observer then scales fonts up because the row grew — a feedback loop that
+   ends in clipped, lopsided rows. Pinned px rows are also immune to the
+   WebKitGTK bug where `minmax(_, 1fr)` rows collapse into thin strips on
+   relayout when the grid's height is indefinite during track sizing (which
+   is why this fills via `flex: 1 0 auto`, never a percentage height). */
 .widget-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
